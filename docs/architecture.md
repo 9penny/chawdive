@@ -28,6 +28,12 @@ flowchart LR
 | [watch.py](../app/watch.py)、[live.py](../app/live.py)、[live_panel.py](../app/live_panel.py) | 采样、去重、限流、反馈和本地进度 | 本机进度模式不发图。自动分析只跟进当前观察对象 |
 | [tests](../tests)、[app/fixtures](../app/fixtures) | 核心回归、合成图和目标矩形 | Windows 检查另由主入口参数分派。见 [验证范围](development.md) |
 
+## 看屏中的对话
+
+[conversation.py](../app/conversation.py) 只保存已核验的文本问答和上一次自动摘要。每个 Watch 独立持有这些内容。局部字幕和未完成的回答不会进入历史。UIA 选择与点击权限仍由 Session 单独管理。每次请求只带当前一张图。
+
+[launch.py](../launch.py) 为每个请求创建独立子进程，通过私有管道转发可显示的回复片段。取消请求会关闭对应进程，服务端是否立即停止计算取决于模型服务。界面仍按版本、观察实例和窗口边界丢弃迟到的事件。自动观察只显示最终校验结果，手动提问允许先读出完整句子，坐标只在完整结果通过校验后生效。
+
 ## 排查顺序
 
 - 旧答案重新出现时，检查 `Session.version`、`Panel.interrupt`、待处理请求和 `Scene.finish`。停止不能撤回已发给操作系统的动作。

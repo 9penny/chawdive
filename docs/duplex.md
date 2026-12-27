@@ -1,6 +1,6 @@
 # 本地全双工语音
 
-开麦与朗读同时启用时，ChawDive 在播放期间保持麦克风输入。语音起点可以抢断输出，完整转写进入当前窗口的指令处理。识别和朗读分别使用 SenseVoice 和 Windows 系统语音。当前没有语音到语音大模型或连续生成的对话后端。
+开麦与朗读同时启用时，ChawDive 在播放期间保持麦克风输入。语音起点可以抢断输出，完整转写进入当前窗口的指令处理。识别使用 SenseVoice，朗读使用 Windows 系统语音或可选的 WSL Kokoro。当前按句合成流式文本，尚未接入端到端语音模型。
 
 ## 从两个项目复用的代码
 
@@ -13,11 +13,13 @@
 | [LocalDive 回声测试](https://github.com/EschatiaLabs/localdive/blob/f885202d41086291237247573fabf5897fb53dd9/tests/voice/test_voice_echo.py) | [test_local_echo.py](../tests/test_local_echo.py) 适配 unittest 并加入本项目播放块大小 |
 | [openSkydive voice_decide.py](https://github.com/ThinkFlowLab/openSkydive/blob/65662bcb0bad9000170c051b13e02ec7bddb2e08/bridge/openskydive_bridge/voice_decide.py) | [openskydive.py](../app/vendor/openskydive.py) 提取短暂停词判断、文本规范化和近似片段匹配。可选 OpenCC 未安装时直接比较原字形 |
 
+另从 LocalDive 的 [tts.py](https://github.com/EschatiaLabs/localdive/blob/f885202d41086291237247573fabf5897fb53dd9/src/localdive/voice/tts.py) 移植 Kokoro 初始化逻辑，加入中英文词典、可选 CUDA 和本地内存传输。从 openSkydive 的 [chat_wire.py](https://github.com/ThinkFlowLab/openSkydive/blob/65662bcb0bad9000170c051b13e02ec7bddb2e08/bridge/openskydive_bridge/chat_wire.py) 适配 SSE 事件和增量文本读取。见[配置和验证](watch-chat.md)。
+
 [openSkydive 的 Windows 实现](https://github.com/ThinkFlowLab/openSkydive/blob/65662bcb0bad9000170c051b13e02ec7bddb2e08/src-tauri/src/voice/windows.rs) 用 Voice Capture DSP 和 WASAPI 管理设备。ChawDive 沿用 Python 和 PortAudio 的设备生命周期，以本程序的实际播放块作为参考，未移植 Rust 设备层，也不把系统所有输出当成参考。
 
 ## 音频流
 
-1. [speaker.py](../app/speaker.py) 在 COM 工作线程中将 SAPI 语音按句渲染到内存。输出回调把交给设备的样本同时交给滤波器。取消后丢弃未播放的队列和迟到的合成结果，设备已接收的声音可能仍会响一小段时间。
+1. [speaker.py](../app/speaker.py) 在工作线程中将文本按句转成内存音频。可选的本地神经语音输出经重采样后与 SAPI 共用播放队列和回声参考。输出回调把交给设备的样本同时交给滤波器。取消后丢弃未播放的队列和迟到的合成结果，设备已接收的声音可能仍会响一小段时间。
 2. [duplex.py](../app/duplex.py) 在输入回调处配对录音和参考信号，最多排队 12 个 32 ms 块。溢出时丢弃积压，清空旧语句和回声估计。滤波器在第一段朗读时需要积累约 640 ms 的有效参考音频，刚开口时打断可能更慢。
 3. [voice.py](../app/voice.py) 把滤波后的音频交给 Silero VAD 和 SenseVoice。VAD 起点直接中止朗读，临时字幕不授权执行。转写完成后，短暂停词优先。插话开始时仍在播放或刚播放过的句子参与近似回声匹配。重复朗读中的原话有可能被过滤。
 4. 关闭双工会关闭听写和朗读，切换窗口仍会取消原窗口的待确认操作。双工开关和屏幕共享开关相互独立。

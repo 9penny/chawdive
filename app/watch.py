@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 
 import desktop
+from conversation import Dialogue
 from live import Scene, fingerprint
 from PIL import Image
 
@@ -33,6 +34,7 @@ class Watch:
         self.next_sample = 0
         self.reading = False
         self.closed = threading.Event()
+        self.dialogue = Dialogue()
         self.prompt = ""
         self.summary = ""
         self.last_message = ""
@@ -74,6 +76,7 @@ class Watch:
 
     def stop(self):
         self.closed.set()
+        self.dialogue.clear()
         self.scene.interrupt()
 
     def question(self):

@@ -8,12 +8,16 @@ Portions of this distribution are adapted from the following Apache-2.0 projects
 LocalDive, EschatiaLabs and contributors
 https://github.com/EschatiaLabs/localdive/tree/f885202d41086291237247573fabf5897fb53dd9
   app/vendor/local_echo.py, app/vendor/local_player.py, tests/test_local_echo.py
+  tools/kokoro_worker.py adapts the Kokoro branch of src/localdive/voice/tts.py
+  for a bilingual model, an optional CUDA provider and a local PCM pipe.
   The sample rate is inlined. Capture and playback use default devices
   and 512-frame callbacks. Capture exposes channel selection and overflow. The filter tests are adapted to unittest.
 
 openSkydive, ThinkFlowLab and contributors
 https://github.com/ThinkFlowLab/openSkydive/tree/65662bcb0bad9000170c051b13e02ec7bddb2e08
   app/vendor/openskydive.py
+  app/vendor/chat_wire.py adapts the SSE event and text delta handling
+  from chat_wire.py for synchronous input and bounded reply previews.
   Selected short-pause and text-echo functions from voice_decide.py.
 
 Source paths and modifications are marked in the respective files.

@@ -113,11 +113,20 @@ def ask(lab):
         t = time.monotonic()
         print(
             "CHAW "
-            + json.dumps({"id": i, "question": target + "在哪里？", "image": data}),
+            + json.dumps(
+                {
+                    "id": i,
+                    "question": target + "在哪里？",
+                    "image": data,
+                    "automatic": True,
+                }
+            ),
             flush=True,
         )
         reply = json.loads(sys.stdin.readline())
         dur = time.monotonic() - t
+        if "busy" in reply:
+            raise RuntimeError(reply["busy"])
         if "error" in reply:
             raise RuntimeError(reply["error"])
         try:

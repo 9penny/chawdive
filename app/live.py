@@ -24,7 +24,7 @@ def changed(a, b):
 
 
 class Scene:
-    """One automatic request at a time. Edits retire its answer but keep the slot."""
+    """One automatic request at a time. Only the current revision may produce an answer."""
 
     def __init__(self):
         self.rect = None
@@ -34,6 +34,7 @@ class Scene:
         self.pending = None
         self.changed_at = 0
         self.next_send = 0
+        self.failures = 0
 
     def sample(self, rect, signature, now):
         if rect != self.rect or changed(self.signature, signature):
@@ -41,6 +42,7 @@ class Scene:
             self.signature = signature
             self.revision += 1
             self.changed_at = now
+            self.failures = 0
             return True
         return False
 
@@ -63,7 +65,17 @@ class Scene:
         self.pending = None
         return rev == self.revision
 
+    def retry(self, now):
+        # Leave this revision unsent. The next poll supplies a fresh frame.
+        self.failures += 1
+        if self.failures > 2:
+            return False
+        self.next_send = max(self.next_send, now + 3 * self.failures)
+        self.sent = self.revision - 1
+        return True
+
     def interrupt(self):
+        self.failures = 0
         self.sent = self.revision
         if self.pending:
             self.pending = (self.pending[0], None)

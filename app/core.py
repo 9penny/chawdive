@@ -174,6 +174,32 @@ def choose(hint, phrase, buttons):
     )
 
 
+def location(hint, buttons, rect):
+    """Resolve a local follow-up from fresh UIA data. Never promote a visual point."""
+    b = hint.button
+    if b is None or not valid_target(b, hint.choices, buttons):
+        return Hint("按钮已变化，请重新定位。")
+    left, top, right, bottom = rect
+    x, y, r, d = b.bounds
+    horizontal = (
+        "左"
+        if x + r < 2 * left + 0.8 * (right - left)
+        else "右"
+        if x + r > 2 * left + 1.2 * (right - left)
+        else ""
+    )
+    vertical = (
+        "上"
+        if y + d < 2 * top + 0.8 * (bottom - top)
+        else "下"
+        if y + d > 2 * top + 1.2 * (bottom - top)
+        else ""
+    )
+    side = horizontal + vertical
+    where = side + "方" if side else "中间"
+    return Hint(f"{hint.label()}在窗口{where}。", button=b, choices=hint.choices)
+
+
 def visual(raw, width, height):
     """A model is allowed to give advice, never executable input."""
     fence = re.fullmatch(

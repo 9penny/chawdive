@@ -12,6 +12,7 @@ def test(app, p, phrases=None):
     b = Button("保存", (1, 2), (300, 200, 400, 250))
     rect = (0, 0, 800, 600)
     with (
+        patch.object(p.live.speaker, "neural_voice"),
         patch.object(desktop, "windows", return_value=[w]),
         patch.object(desktop, "bounds", return_value=rect),
         patch.object(desktop, "buttons", return_value=[(b, None)]) as lookup,
@@ -27,6 +28,9 @@ def test(app, p, phrases=None):
         app.processEvents()
         assert p.marker.point == (350, 225) and p.act.isVisible()
         p.grab().save("panel-test.png")
+        p.submit("那它在左边还是右边？")
+        assert "保存" in p.answer.text() and "上方" in p.answer.text()
+        capture.assert_not_called()
         p.submit("帮我点")
         assert p.session.pending == b and not invoke.called
         p.submit("先停一下，不要发送。")
@@ -118,6 +122,7 @@ def test(app, p, phrases=None):
         p.pick.setCurrentIndex(1)
         test_live(app, p, w, rect, invoke)
         test_duplex(app, p, invoke)
+        test_dialogue(p, w, rect, invoke)
         print(
             "UI OK: guide, follow, stop, explicit confirm, delayed reply, window change",
             flush=True,
@@ -241,3 +246,71 @@ def test_duplex(app, p, invoke):
         assert not p.live.duplex.isChecked() and not p.live.meter.isVisible()
         assert invoke.call_count == count
     print("Local duplex UI PASS: opt-in, residual echo, interruption, mute", flush=True)
+
+
+def test_dialogue(p, w, rect, invoke):
+    import json
+    import os
+    import time
+
+    from live import fingerprint
+    from PIL import Image
+    from watch import Frame
+
+    image = Image.new("RGB", (320, 180), "black")
+    frame = Frame(rect, fingerprint(image), image)
+    calls = invoke.call_count
+    with (
+        patch.dict(os.environ, {"CHAWDIVE_VISION": "1"}),
+        patch.object(desktop, "window_image", return_value=(rect, image)),
+        patch.object(desktop, "identity", return_value=w),
+        patch.object(p.live.speaker, "say") as say,
+        patch.object(p.live.speaker, "stop") as stop,
+        patch("builtins.print") as out,
+    ):
+        p.live.start(w)
+        watch = p.live.watch
+        p.live.narrate.setChecked(True)
+        p.submit("画面是什么")
+        req = json.loads(out.call_args.args[0][5:])
+        assert not req["history"]
+        p.receive(("part", req["id"], "正在导出。请"))
+        assert p.answer.text().startswith("正在导出。请") and not p.act.isVisible()
+        say.assert_called_once_with("正在导出。", append=True)
+        p.receive(("reply", req["id"], '{"reply":"正在导出。请等待。"}'))
+        say.assert_called_with("请等待。", append=True)
+        p.submit("等一下")
+        assert p.live.watch is watch and watch.dialogue.context()
+        p.submit("它到多少了")
+        req = json.loads(out.call_args.args[0][5:])
+        assert req["history"] == [["画面是什么", "正在导出。请等待。"]]
+        p.receive(("part", req["id"], "进度是"))
+        stop.reset_mock()
+        p.interrupt()
+        assert stop.called and json.loads(out.call_args.args[0][5:]) == {
+            "cancel": req["id"]
+        }
+        p.receive(("part", req["id"], "不应读出。"))
+        p.receive(("reply", req["id"], '{"reply":"旧消息"}'))
+        assert say.call_count == 2 and len(watch.dialogue.context()) == 1
+        p.submit("再看看")
+        req = json.loads(out.call_args.args[0][5:])
+        p.receive(("busy", req["id"], "busy"))
+        assert p.live.watch is watch and watch.scene.failures == 1
+        watch.scene.next_send = 0
+        watch.scene.changed_at = time.monotonic() - 1
+        p.receive(("frame", watch, frame))
+        req = json.loads(out.call_args.args[0][5:])
+        assert req["automatic"]
+        p.receive(("reply", req["id"], '{"reply":"80%"}'))
+        assert watch.dialogue.observation == "80%" and not watch.scene.failures
+        p.submit("清空对话")
+        assert not watch.dialogue.context() and watch.prompt == ""
+        watch.dialogue.remember("测试", "答案")
+        p.pick.setCurrentIndex(0)
+        assert not watch.dialogue.context() and not p.live.watch
+        p.live.narrate.setChecked(False)
+        assert invoke.call_count == calls
+    print(
+        "Watch chat PASS: context, streaming, cancel, retry, clear, switch", flush=True
+    )

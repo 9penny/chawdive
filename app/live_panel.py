@@ -41,7 +41,9 @@ class LiveControls:
         self.progress.clicked.connect(self.toggle_progress)
         row.addWidget(self.progress)
         self.narrate = QPushButton("朗读")
-        self.narrate.setToolTip("使用 Windows 语音朗读提示。开麦时建议戴耳机。")
+        self.narrate.setToolTip(
+            "本地朗读。可配置 WSL 神经语音，预热或不可用时使用 Windows 语音。"
+        )
         self.narrate.setCheckable(True)
         self.narrate.toggled.connect(self.toggle_speech)
         row.addWidget(self.narrate)
@@ -98,6 +100,7 @@ class LiveControls:
         self.narrate.setText("关闭朗读" if enabled else "朗读")
         if not enabled:
             self.speaker.stop()
+        self.speaker.neural_voice(enabled)
 
     def speak(self, message):
         if self.narrate.isChecked() and message:
@@ -170,7 +173,7 @@ class LiveControls:
         dialog.setWindowTitle("持续看屏")
         dialog.setText("持续观察「" + window.title[:60] + "」？")
         dialog.setInformativeText(
-            "启用后会持续读取该窗口，首次画面和明显变化后的截图会发送给已配置的模型，可能产生费用。请避开敏感窗口。点击「停止」或切换窗口即可结束。"
+            "启用后会持续读取该窗口，首次画面和明显变化后的截图会连同最近 4 轮看图问答及上次观察摘要发给已配置的模型，可能产生费用。说“清空对话”可忘掉上下文。请避开敏感窗口。点击「停止」或切换窗口即可结束。"
         )
         dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
         dialog.setDefaultButton(QMessageBox.No)
@@ -191,7 +194,14 @@ class LiveControls:
         self.status.setText("看屏中 · 等待画面稳定")
         self.p.note("正在观察所选窗口。可以提问，我会在画面变化后继续跟进。")
 
+    def cancel_pending(self):
+        if self.watch and self.watch.scene.pending:
+            scene = self.watch.scene
+            self.p.cancel_image(scene.pending[0])
+            scene.pending = None
+
     def close(self):
+        self.cancel_pending()
         if self.watch:
             self.watch.stop()
         self.watch = None
@@ -205,6 +215,7 @@ class LiveControls:
         self.speaker.stop()
 
     def interrupt(self):
+        self.cancel_pending()
         self.speaker.stop()
         if self.watch:
             self.watch.scene.interrupt()
@@ -231,6 +242,7 @@ class LiveControls:
         scene = watch.scene
         changed = scene.sample(frame.rect, frame.signature, now)
         if changed:
+            self.cancel_pending()
             if watch.last_message:
                 self.speaker.stop()
                 p.marker.hide()
@@ -244,7 +256,8 @@ class LiveControls:
                 and len(p.request) == 3
                 and watch.manual_revision != scene.revision
             ):
-                p.clear_hint()
+                self.speaker.stop()
+                p.clear_hint(keep_prompt=True)
                 p.note("画面已变化，正在重新定位…")
         if (
             p.audio_version is not None
@@ -259,17 +272,32 @@ class LiveControls:
             return
         if not scene.ready(now):
             state = "已同步" if scene.revision == scene.sent else "等待画面稳定"
+            if scene.failures:
+                state = (
+                    "等待画面更新"
+                    if scene.failures > 2
+                    else f"等待重试 {scene.failures}/2"
+                )
             self.status.setText(f"看屏中 · {state} · {watch.count} 次自动分析")
             return
         key = watch.issue(now)
         self.status.setText("看屏中 · 正在分析")
         p.send_image(key, watch.question(), desktop.jpeg(frame.image))
 
+    def retry(self, watch):
+        if watch.scene.retry(time.monotonic()):
+            self.p.note("视觉服务正忙，稍后会用最新画面重试。你可以继续提问。")
+        else:
+            self.p.note("视觉暂不可用。画面变化或再次提问时会继续。")
+
     def response(self, key, kind, data):
         watch = self.watch
         if not watch or not watch.scene.finish(key):
             return
         rect = watch.scene.rect
+        if kind == "busy":
+            self.retry(watch)
+            return
         if kind == "error":
             self.unavailable(data)
             return
@@ -294,4 +322,6 @@ class LiveControls:
         p.note(hint.message)
         if watch.summary != hint.message:
             self.speak(hint.message)
+        watch.scene.failures = 0
+        watch.dialogue.observation = hint.message
         watch.summary = watch.last_message = hint.message

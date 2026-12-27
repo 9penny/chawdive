@@ -7,6 +7,7 @@ import time
 
 import numpy as np
 from duplex import RATE, AcousticPath
+from neural import NeuralVoice, configured_command
 from vendor.local_player import AudioPlayer
 from vendor.openskydive import echoes
 
@@ -48,12 +49,23 @@ class Speaker:
         self._serial = 0
         self._closed = False
         self._render = render
+        self.neural = None
         self._player = (
             player if player is not None else AudioPlayer(on_play=self._played)
         )
         self._mic = None
         self._phrase = ""
         self._sounded = ("", 0.0)
+
+    def neural_voice(self, enabled):
+        if not enabled:
+            voice, self.neural = self.neural, None
+            if voice:
+                voice.close()
+        elif self.neural is None:
+            command = configured_command()
+            if command:
+                self.neural = NeuralVoice(command)
 
     def attach(self):
         path = AcousticPath()
@@ -80,18 +92,19 @@ class Speaker:
         spoken = self.recent() if reference is None else reference
         return bool(spoken and phrase and echoes(phrase, "", [spoken]))
 
-    def say(self, message):
+    def say(self, message, *, append=False):
         if not message.strip():
             return
         with self._lock:
             if self._closed:
                 return
-            self._serial += 1
-            self._player.stop()
+            if not append:
+                self._serial += 1
+                self._player.stop()
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._run, daemon=True)
                 self.thread.start()
-            self.commands.put((self._serial, message[:160]))
+            self.commands.put((self._serial, message[:320]))
 
     def stop(self):
         with self._lock:
@@ -99,6 +112,7 @@ class Speaker:
             self._player.stop()
 
     def close(self):
+        self.neural_voice(False)
         with self._lock:
             self._closed = True
             self._serial += 1
@@ -113,7 +127,12 @@ class Speaker:
                 continue
             if serial != self._serial:
                 return
-            samples = render(phrase)
+            neural = self.neural
+            samples = neural.render(phrase) if neural else None
+            if samples is None and serial == self._serial:
+                samples = render(phrase)
+            if samples is None:
+                return
             if not samples.size:
                 continue
             # begin() unmutes the player. Never let late synthesis undo an interruption.

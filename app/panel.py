@@ -9,7 +9,8 @@ from pathlib import Path
 
 import desktop
 import voice
-from core import MAX_CHOICES, Session, choose, direct, intent, text, visual
+from conversation import Speech
+from core import MAX_CHOICES, Session, choose, direct, intent, location, text, visual
 from live import fingerprint
 from live_panel import LiveControls
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -27,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from vendor.openskydive import hold
+
+PAUSE_WORDS = {"等一下", "等等", "先等等", "等一等", "稍等", "先等一下", "请等一下"}
 
 
 class Mark(QWidget):
@@ -118,6 +121,8 @@ class Panel(QWidget):
         self.mic_cancel = None
         self.playback_words = ""
         self.request = None
+        self.speech = Speech()
+        self.waiting = None
         self.esc = False
         self.last_esc = 0
         self.events.connect(self.receive)
@@ -269,9 +274,20 @@ class Panel(QWidget):
                 badge.update()
         self.choice_bar.show()
 
-    def clear_hint(self):
-        self.session.stop()
+    def cancel_image(self, key):
+        print("CHAW " + json.dumps({"cancel": key}), flush=True)
+
+    def cancel_manual(self, *, keep_prompt=False):
+        if self.request and len(self.request) == 3:
+            self.cancel_image(self.request[0])
+            if self.live.watch and not keep_prompt:
+                self.live.watch.prompt = ""
         self.request = None
+        self.speech = Speech()
+
+    def clear_hint(self, *, keep_prompt=False):
+        self.cancel_manual(keep_prompt=keep_prompt)
+        self.session.stop()
         self.hide_targets()
 
     def reset(self):
@@ -291,7 +307,7 @@ class Panel(QWidget):
             self.note("已取消待确认的点击。请告诉我新的目标。")
         self.session.version += 1
         self.session.pending = None
-        self.request = None
+        self.cancel_manual()
         self.act.hide()
         self.marker.hide()
 
@@ -312,6 +328,11 @@ class Panel(QWidget):
                     self.halt()
                 self.last_esc = now
             self.esc = down
+        if self.waiting and self.request and self.waiting[0] == self.request[0]:
+            elapsed = int(time.monotonic() - self.waiting[1])
+            if elapsed >= 3 and elapsed != self.waiting[2]:
+                self.waiting[2] = elapsed
+                self.note(f"等待视觉模型 · {elapsed} 秒。可以直接插话或按「停止」。")
         if self.live.watch:
             self.live.watch.poll(self.events)
         if self.session.last:
@@ -413,7 +434,16 @@ class Panel(QWidget):
 
     def submit(self, task):
         self.live.interrupt()
+        self.cancel_manual()
         command = text(task)
+        if command in PAUSE_WORDS:
+            self.clear_hint()
+            self.note(
+                "好的，等你继续。看屏仍开启。"
+                if self.live.watch
+                else "好的，等你继续。"
+            )
+            return
         if command in {"结束双工", "关闭双工", "结束对话"}:
             self.live.toggle_duplex(False)
             return
@@ -453,11 +483,37 @@ class Panel(QWidget):
             return
         if (
             watch
-            and watch.prompt
-            and command in {"现在呢", "然后呢", "再看看", "再看一下", "现在怎么样了"}
+            and not watch.local
+            and command in {"忘掉刚才的对话", "清空对话", "重新聊"}
         ):
-            task = watch.prompt
+            self.clear_hint()
+            watch.dialogue.clear()
+            watch.prompt = watch.summary = ""
+            self.note("已清空本窗口对话。持续看屏仍开启。")
+            return
         previous = self.session.context(w)
+        locate = bool(
+            previous
+            and previous.button
+            and command
+            in {
+                "它在哪",
+                "它在哪儿",
+                "它在哪里",
+                "那它在哪",
+                "那它在哪里",
+                "在哪边",
+                "它在哪边",
+                "它在左边还是右边",
+                "那它在左边还是右边",
+                "左边还是右边",
+                "在左边还是右边",
+                "上面还是下面",
+                "具体在哪",
+                "具体在哪里",
+                "再指一下",
+            }
+        )
         kind = intent(task, choosing=bool(previous and previous.choices))
         if kind == "stop":
             self.halt()
@@ -494,6 +550,10 @@ class Panel(QWidget):
         def prepare():
             try:
                 rect = desktop.bounds(w)
+                if locate:
+                    hint = location(previous, [b for b, _ in desktop.buttons(w)], rect)
+                    self.events.emit(("hint", v, w, rect, hint))
+                    return
                 if kind == "choose":
                     try:
                         hint = choose(
@@ -589,10 +649,22 @@ class Panel(QWidget):
         desktop.worker(execute)
 
     def send_image(self, key, question, image):
-        print(
-            "CHAW " + json.dumps({"id": key, "question": question, "image": image}),
-            flush=True,
-        )
+        watch = self.live.watch
+        history = watch.dialogue.context() if watch and not watch.local else []
+        request = {
+            "id": key,
+            "question": question,
+            "image": image,
+            "history": history,
+            "automatic": isinstance(key, str),
+        }
+        print("CHAW " + json.dumps(request), flush=True)
+
+    def read_reply(self, message, final=False):
+        if self.live.narrate.isChecked():
+            phrase = self.speech.take(message, final=final)
+            if phrase.strip():
+                self.live.speaker.say(phrase, append=True)
 
     def receive(self, event):
         kind, v, *data = event
@@ -637,7 +709,7 @@ class Panel(QWidget):
             elif t == "text":
                 if self.audio_version == self.session.version or intent(s) == "stop":
                     self.live.caption.setText("你说  " + s[-88:])
-                    if intent(s) == "stop":
+                    if intent(s) == "stop" or text(s) in PAUSE_WORDS:
                         self.submit(s)
                     elif hold(s):
                         self.halt()
@@ -655,13 +727,26 @@ class Panel(QWidget):
                 self.mic.setChecked(False)
                 self.note("语音不可用，请检查麦克风和模型。右键「开麦」可选声道。")
             return
-        if kind == "reply":
+        if kind in ("part", "reply"):
             if not self.request or v != self.session.version or len(self.request) != 3:
                 return
             _, w, rect = self.request
+            self.waiting = None
+            if kind == "part":
+                try:
+                    if self.pick.currentData() != w or desktop.bounds(w) != rect:
+                        self.reset()
+                        return
+                except ValueError:
+                    self.reset()
+                    return
+                self.note(data[0] + " ▍")
+                self.read_reply(data[0])
+                return
             try:
                 hint = visual(data[0], rect[2] - rect[0], rect[3] - rect[1])
             except (TypeError, ValueError):
+                self.live.speaker.stop()
                 self.request = None
                 self.note("没有可靠的指引，请描述得更具体一些。")
                 return
@@ -669,8 +754,13 @@ class Panel(QWidget):
             return
         if v != self.session.version:
             return
-        if kind in ("status", "error"):
+        if kind in ("status", "error", "busy"):
+            self.live.speaker.stop()
+            retry = kind == "busy" and self.request and len(self.request) == 3
             self.request = None
+            if retry and self.live.watch and not self.live.watch.local:
+                self.live.retry(self.live.watch)
+                return
             self.note(data[0])
             return
         w, rect, *args = data
@@ -682,15 +772,18 @@ class Panel(QWidget):
             return
         if kind == "image":
             self.request = (v, w, rect)
+            self.waiting = [v, time.monotonic(), 0]
             self.note("正在分析选定窗口 · " + args[0][:55])
             watch = self.live.watch
             if watch:
                 watch.prompt = args[0][:540]
+                watch.scene.failures = 0
                 watch.scene.sample(rect, args[2], time.monotonic())
                 watch.scene.interrupt()
                 watch.manual_revision = watch.scene.revision
             self.send_image(v, args[0], args[1])
             return
+        from_image = self.request and len(self.request) == 3
         self.request = None
         hint = args[0]
         if not self.session.accept(v, w, hint):
@@ -706,11 +799,17 @@ class Panel(QWidget):
         elif hint.point:
             self.marker.at((rect[0] + hint.point[0], rect[1] + hint.point[1]))
         if self.live.watch:
+            if from_image:
+                watch = self.live.watch
+                watch.dialogue.remember(watch.prompt, hint.message)
             if hint.choices or hint.button:
                 self.live.watch.prompt = ""
             self.live.watch.summary = hint.message
         self.note(hint.message + (" · 仅指引" if hint.point else ""))
-        self.live.speak(hint.message)
+        if from_image:
+            self.read_reply(hint.message, final=True)
+        else:
+            self.live.speak(hint.message)
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -869,11 +968,10 @@ def run():
         for line in stream:
             try:
                 obj = json.loads(line)
-                p.events.emit(
-                    ("error", obj["id"], obj["error"])
-                    if "error" in obj
-                    else ("reply", obj["id"], obj["reply"])
-                )
+                for kind in ("part", "reply", "busy", "error"):
+                    if kind in obj:
+                        p.events.emit((kind, obj["id"], obj[kind]))
+                        break
             except (KeyError, ValueError):
                 continue
 
