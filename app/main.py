@@ -2,7 +2,11 @@ import ctypes
 import sys
 
 ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-if "--realtime-check" in sys.argv:
+if "--duplex-check" in sys.argv:
+    from duplexcheck import run
+
+    run()
+elif "--realtime-check" in sys.argv:
     from speechcheck import realtime
 
     realtime()

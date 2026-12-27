@@ -1,12 +1,19 @@
 """Controls for optional ongoing observation, independent from click approval."""
 
+import math
 import os
 import time
 
 import desktop
 from core import visual
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+)
 from speaker import Speaker
 from watch import Watch
 
@@ -38,10 +45,29 @@ class LiveControls:
         self.narrate.setCheckable(True)
         self.narrate.toggled.connect(self.toggle_speech)
         row.addWidget(self.narrate)
+        self.duplex = QPushButton("双工对话")
+        self.duplex.setCheckable(True)
+        self.duplex.setToolTip(
+            "同时开启本地听写和朗读，说话可以打断播放。再次点击两者都关闭。"
+        )
+        self.duplex.clicked.connect(self.toggle_duplex)
+        self.mic_ready = False
+        row.addWidget(self.duplex)
         self.status = QLabel("按需指引")
         self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        self.status.setMinimumWidth(75)
         self.status.setStyleSheet("color:#a4bdd1;font-size:13px")
         row.addWidget(self.status, 1, Qt.AlignRight)
+        self.meter = QProgressBar()
+        self.meter.setRange(0, 60)
+        self.meter.setFixedHeight(5)
+        self.meter.setTextVisible(False)
+        self.meter.setStyleSheet(
+            "QProgressBar{background:#344050;border:0;border-radius:2px} QProgressBar::chunk{background:#77edca;border-radius:2px}"
+        )
+        self.meter.hide()
+        layout.addWidget(self.meter)
         self.caption = QLabel()
         self.caption.setTextFormat(Qt.PlainText)
         self.caption.setStyleSheet(
@@ -51,7 +77,24 @@ class LiveControls:
         self.caption.hide()
         layout.addWidget(self.caption)
 
+    def level(self, rms):
+        value = min(60, max(0, round(60 + 20 * math.log10(max(1e-6, rms)))))
+        self.meter.setValue(max(value, self.meter.value() - 8))
+
+    def toggle_duplex(self, enabled):
+        self.narrate.setChecked(enabled)
+        self.p.mic.setChecked(enabled)
+        self.sync_duplex()
+
+    def sync_duplex(self):
+        active = self.p.mic.isChecked() and self.narrate.isChecked()
+        self.duplex.setChecked(active)
+        self.duplex.setText(
+            ("双工中" if self.mic_ready else "启动中") if active else "双工对话"
+        )
+
     def toggle_speech(self, enabled):
+        self.sync_duplex()
         self.narrate.setText("关闭朗读" if enabled else "朗读")
         if not enabled:
             self.speaker.stop()

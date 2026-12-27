@@ -1,6 +1,21 @@
 ChawDive
 Copyright 2026 9penny and ChawDive contributors
 
-ChawDive is distributed under the Apache License, Version 2.0.
-Third-party dependencies and optional model weights are obtained separately
+ChawDive is distributed under the Apache License, Version 2.0 (see LICENSE).
+
+Portions of this distribution are adapted from the following Apache-2.0 projects.
+
+LocalDive, EschatiaLabs and contributors
+https://github.com/EschatiaLabs/localdive/tree/f885202d41086291237247573fabf5897fb53dd9
+  app/vendor/local_echo.py, app/vendor/local_player.py, tests/test_local_echo.py
+  The sample rate is inlined. Capture and playback use default devices
+  and 512-frame callbacks. Capture exposes channel selection and overflow. The filter tests are adapted to unittest.
+
+openSkydive, ThinkFlowLab and contributors
+https://github.com/ThinkFlowLab/openSkydive/tree/65662bcb0bad9000170c051b13e02ec7bddb2e08
+  app/vendor/openskydive.py
+  Selected short-pause and text-echo functions from voice_decide.py.
+
+Source paths and modifications are marked in the respective files.
+Other dependencies and optional model weights are obtained separately
 and remain subject to their respective licenses.

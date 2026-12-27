@@ -20,11 +20,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+from vendor.openskydive import hold
 
 
 class Mark(QWidget):
@@ -114,6 +116,7 @@ class Panel(QWidget):
         self.session = Session()
         self.audio_version = None
         self.mic_cancel = None
+        self.playback_words = ""
         self.request = None
         self.esc = False
         self.last_esc = 0
@@ -122,7 +125,8 @@ class Panel(QWidget):
         self.setStyleSheet("""
           QWidget{color:#edf3fb;font-family:'Microsoft YaHei UI';font-size:14px}
           QLabel#brand{font-family:'Segoe UI';font-weight:bold;font-size:19px;color:#80f6d0}
-          QLineEdit,QComboBox,QPushButton{border:0;border-radius:9px;padding:7px 11px;background:#2b3748}
+          QLineEdit,
+    QMenu,QComboBox,QPushButton{border:0;border-radius:9px;padding:7px 11px;background:#2b3748}
           QComboBox{color:#d9e3f1} QComboBox QAbstractItemView{color:white;background:#202c3c;selection-background-color:#345666}
           QLineEdit{background:#101824;min-height:23px;font-size:15px}
           QPushButton:hover{background:#445066}
@@ -147,7 +151,11 @@ class Panel(QWidget):
         bar.addWidget(self.pick, 1)
         self.pick.currentIndexChanged.connect(self.reset)
         self.mic = QPushButton("开麦")
+        self.channel = 0
         self.mic.setCheckable(True)
+        self.mic.setToolTip("右键选择声卡输入声道。切换前请先关麦。")
+        self.mic.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.mic.customContextMenuRequested.connect(self.input_menu)
         self.mic.toggled.connect(self.audio)
         bar.addWidget(self.mic)
         stop = QPushButton("停止")
@@ -319,7 +327,36 @@ class Panel(QWidget):
         if self.practice and self.practice.poll() is not None:
             self.practice = None
 
+    def input_menu(self, point):
+        if self.mic.isChecked():
+            self.note("请先关麦，再右键选择输入声道。")
+            return
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu{background:#192332;padding:6px} QMenu::item:selected{background:#345666}"
+        )
+        for i, label in enumerate(("系统单声道", "输入 1 · 左声道", "输入 2 · 右声道")):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(i == self.channel)
+            action.setData(i)
+        selected = menu.exec(self.mic.mapToGlobal(point))
+        if selected:
+            self.channel = selected.data()
+            self.note("下次开麦使用" + selected.text() + "。")
+        menu.deleteLater()
+
     def audio(self, on):
+        channel = self.channel
+        self.live.meter.hide()
+        self.live.meter.setValue(0)
+        self.live.meter.setToolTip(
+            "回声处理后的输入电平 · "
+            + ("系统单声道" if not channel else f"输入 {channel}")
+        )
+        self.live.mic_ready = False
+        self.live.sync_duplex()
+        self.playback_words = ""
         if self.mic_cancel:
             self.mic_cancel.set()
         self.mic_cancel = None
@@ -336,22 +373,35 @@ class Panel(QWidget):
         self.note("正在启用本地语音，音频留在本机。")
         cancel = threading.Event()
         self.mic_cancel = cancel
+        speaker = self.live.speaker
+        acoustic = speaker.attach()
 
         def run():
             def tell(t, s=""):
                 if not cancel.is_set():
                     self.events.emit(("audio", cancel, t, s))
 
+            def barge():
+                if not cancel.is_set():
+                    words = speaker.recent()
+                    speaker.stop()
+                    tell("start", words)
+
             try:
                 voice.listen(
                     cancel,
-                    lambda: tell("start"),
+                    barge,
                     lambda s: tell("text", s),
                     lambda: tell("ready"),
                     lambda s: tell("partial", s),
+                    acoustic=acoustic,
+                    channel=channel,
+                    on_level=lambda value: tell("level", value),
                 )
             except Exception:  # noqa: BLE001 - isolate native driver failures from the GUI
                 tell("error")
+            finally:
+                speaker.detach(acoustic)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -364,6 +414,9 @@ class Panel(QWidget):
     def submit(self, task):
         self.live.interrupt()
         command = text(task)
+        if command in {"结束双工", "关闭双工", "结束对话"}:
+            self.live.toggle_duplex(False)
+            return
         if command in {
             "关麦",
             "关闭麦克风",
@@ -551,7 +604,7 @@ class Panel(QWidget):
             return
         if kind == "speech-error":
             self.live.narrate.setChecked(False)
-            self.note("系统朗读不可用，请检查 Windows 语音包。")
+            self.note("朗读不可用，请检查 Windows 语音包和默认播放设备。")
             return
         if isinstance(v, str) and v.startswith("live-"):
             self.live.response(v, kind, data[0])
@@ -560,7 +613,10 @@ class Panel(QWidget):
             if v != self.mic_cancel:
                 return
             t, s = data
-            if t == "start":
+            if t == "level":
+                self.live.level(s)
+            elif t == "start":
+                self.playback_words = s
                 self.interrupt()
                 self.audio_version = self.session.version
                 self.live.caption.setText("正在听…")
@@ -570,18 +626,34 @@ class Panel(QWidget):
                 self.live.caption.setText("听写中  " + s[-88:])
                 self.adjustSize()
             elif t == "ready":
-                self.note("正在本机听写。说「停」会停止当前任务。")
+                self.live.meter.show()
+                self.live.mic_ready = True
+                self.live.sync_duplex()
+                self.note(
+                    "已开启本地双工。可以随时插话，按「双工中」结束。"
+                    if self.live.duplex.isChecked()
+                    else "正在本机听写。说「停」会停止当前任务。"
+                )
             elif t == "text":
                 if self.audio_version == self.session.version or intent(s) == "stop":
                     self.live.caption.setText("你说  " + s[-88:])
-                    if not s or (self.live.speaker.echo(s) and intent(s) != "stop"):
-                        self.note("请再说一遍。")
+                    if intent(s) == "stop":
+                        self.submit(s)
+                    elif hold(s):
+                        self.halt()
+                    elif not s or self.live.speaker.echo(s, self.playback_words):
+                        self.live.caption.clear()
+                        self.live.caption.hide()
+                        self.note("未接收新指令。")
                     else:
                         self.submit(s)
+                self.playback_words = ""
                 self.audio_version = None
             elif t == "error":
+                if self.live.duplex.isChecked():
+                    self.live.narrate.setChecked(False)
                 self.mic.setChecked(False)
-                self.note("语音不可用，请检查麦克风和模型。文字仍可使用。")
+                self.note("语音不可用，请检查麦克风和模型。右键「开麦」可选声道。")
             return
         if kind == "reply":
             if not self.request or v != self.session.version or len(self.request) != 3:

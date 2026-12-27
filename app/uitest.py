@@ -117,6 +117,7 @@ def test(app, p, phrases=None):
         assert not p.session.pending and not p.act.isVisible()
         p.pick.setCurrentIndex(1)
         test_live(app, p, w, rect, invoke)
+        test_duplex(app, p, invoke)
         print(
             "UI OK: guide, follow, stop, explicit confirm, delayed reply, window change",
             flush=True,
@@ -188,3 +189,55 @@ def test_live(app, p, window, rect, invoke):
             "Watch UI PASS: discard stale scenes, speech interruption, stop, switch",
             flush=True,
         )
+
+
+def test_duplex(app, p, invoke):
+    """Exercise the real mode switch without opening a microphone or a speaker."""
+    ready = threading.Event()
+
+    def fake_listen(
+        cancel, start, final, on_ready, partial, *, acoustic, channel, on_level
+    ):
+        on_ready()
+        on_level(0.08)
+        ready.set()
+        cancel.wait(3)
+
+    p.pick.setCurrentIndex(1)
+    count = invoke.call_count
+    with (
+        patch("voice.listen", fake_listen),
+        patch.object(p.live.speaker, "say"),
+        patch.object(p, "submit", wraps=p.submit) as submit,
+    ):
+        p.live.duplex.click()
+        assert ready.wait(2)
+        app.processEvents()
+        assert (
+            p.mic.isChecked()
+            and p.live.narrate.isChecked()
+            and p.live.duplex.isChecked()
+        )
+        assert p.live.mic_ready and p.live.meter.value() > 0
+        cancel = p.mic_cancel
+        p.receive(("audio", cancel, "start", "你想点哪一个按钮？请告诉我名字或位置。"))
+        p.receive(("audio", cancel, "text", "请告诉我名字和位置。"))
+        submit.assert_not_called()
+        p.receive(("audio", cancel, "start", "我找到一个保存按钮。"))
+        p.receive(("audio", cancel, "text", "查看在哪"))
+        submit.assert_called_once_with("查看在哪")
+        p.receive(("audio", cancel, "start", "请等一下。"))
+        p.receive(("audio", cancel, "text", "等一下"))
+        assert p.session.last is None
+        assert p.live.duplex.isChecked() and not cancel.is_set()
+        p.receive(("audio", cancel, "start", ""))
+        p.receive(("audio", cancel, "partial", "帮我点"))
+        app.processEvents()
+        p.grab().save("panel-duplex.png")
+        p.receive(("audio", cancel, "text", "结束双工"))
+        assert (
+            cancel.is_set() and not p.mic.isChecked() and not p.live.narrate.isChecked()
+        )
+        assert not p.live.duplex.isChecked() and not p.live.meter.isVisible()
+        assert invoke.call_count == count
+    print("Local duplex UI PASS: opt-in, residual echo, interruption, mute", flush=True)

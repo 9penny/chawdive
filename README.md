@@ -2,7 +2,7 @@
 
 **用中文和 Windows 桌面助手说话，边看边问，随时打断。**
 
-A Windows desktop assistant with live Mandarin captions, interruptible speech and opt-in window monitoring. Confirm each click yourself.
+A Windows desktop assistant with local full-duplex Mandarin speech, live captions and opt-in window monitoring. Confirm each click yourself.
 
 ![ChawDive 在练习窗口里找到了保存按钮](docs/panel.png)
 
@@ -60,9 +60,14 @@ Set-Location chawdive
 
 在仓库根目录运行 `.\setup.ps1 -Voice`。脚本会从 [sherpa-onnx 的模型发布页](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)下载约 156 MiB 的 SenseVoice 和 Silero VAD 文件，校验 SHA-256 后安装到 `models`。模型没有随仓库分发，使用前请查阅各自的许可条件。
 
-启动后按「开麦」开始连续听写，按「关麦」结束。音频在本机处理。说话时会显示临时字幕，开口就能打断旧回答。系统在停顿后再按整句处理请求，临时字幕不会触发点击。
+**点「双工对话」同时开麦和朗读。** 等到显示「双工中」，问“查看按钮在哪？”在它朗读时说“等一下”，再直接问“保存按钮在哪？”。系统检测到插话就清空剩余播放，继续接收下一句。临时字幕不会触发点击。
 
-按「朗读」用 Windows 系统语音读出回答。可以说“停止朗读”“关麦”“停止看屏”。外放可能被麦克风重新收录，同时使用听写和朗读时建议戴耳机。**停止任务后麦克风仍可继续听写。** 说“先停一下”、按「停止」或快速连按两次 Esc 可取消待执行动作。已经交给应用的操作无法撤回。
+![离屏界面测试中的双工开关、模拟输入电平与临时字幕](docs/duplex.png)
+
+- 点「双工中」或说“结束双工”，同时关闭收音和朗读。「开麦」与「朗读」仍可单独控制。**按「停止」只结束当前任务与持续观察，麦克风仍可继续听写。**
+- 绿色电平条表示回声处理后的收音强度。没有电平时，检查 Windows 默认输入和麦克风权限。双通道声卡可以先关麦，右键「开麦」，选择输入 1 或输入 2，再开启双工。
+- 音频采集、SenseVoice 识别、Windows SAPI 朗读和回声消除都在本机完成。没有配置视觉模型也能练习。若已配置视觉模型，语音转写后的问题可能随选定窗口截图发送给它。
+- 消回声只使用 ChawDive 播放的音频作为参考。其他程序的外放、强混响或设备延迟可能导致误打断，必要时可用耳机。见[复用来源与测试边界](docs/duplex.md)。
 
 ### 看图指路
 

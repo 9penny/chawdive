@@ -6,6 +6,8 @@ import threading
 from collections import deque
 from pathlib import Path
 
+from duplex import BLOCK, RATE, Capture
+
 ROOT = Path(__file__).resolve().parents[1]
 _guard = threading.Lock()
 _engine = None
@@ -99,7 +101,17 @@ class Decoder:
                     self.output(final, result)
 
 
-def listen(cancel, on_start, on_final, on_ready, on_partial=None):
+def listen(
+    cancel,
+    on_start,
+    on_final,
+    on_ready,
+    on_partial=None,
+    *,
+    acoustic=None,
+    channel=0,
+    on_level=None,
+):
     engine()
     import numpy as np
     import sherpa_onnx as sh
@@ -126,15 +138,24 @@ def listen(cancel, on_start, on_final, on_ready, on_partial=None):
     # 32 ms blocks. Only a final segment can become a task. Partial strings are captions.
     history = deque(maxlen=10)
     segment = []
+    meter = 0
     with (
         Decoder(recognize, output) as decoder,
-        sd.InputStream(
-            channels=1, samplerate=16000, dtype="float32", blocksize=512
+        (
+            Capture(acoustic, cancel, channel)
+            if acoustic is not None
+            else sd.InputStream(
+                channels=1, samplerate=RATE, dtype="float32", blocksize=BLOCK
+            )
         ) as audio,
     ):
         on_ready()
         while not cancel.is_set():
-            samples, overflow = audio.read(512)
+            if acoustic is None:  # legacy synchronous, unpaced WAV fixtures
+                samples, overflow = audio.read(BLOCK)
+                chunks = [samples[:, 0].copy()]
+            else:
+                chunks, overflow = audio.read()
             if cancel.is_set():
                 break
             if decoder.error:
@@ -143,33 +164,45 @@ def listen(cancel, on_start, on_final, on_ready, on_partial=None):
                 decoder.start()
                 vad.reset()
                 history.clear()
-                if segment:
-                    on_final("")
+                on_final("")
                 segment = []
                 continue
-            chunk = samples[:, 0].copy()
-            history.append(chunk)
-            vad.accept_waveform(chunk)
-            if vad.is_speech_detected() and not segment:
-                decoder.start()
-                on_start()
-                segment = list(history)
-                next_partial = len(segment) + 7
-            elif segment:
-                segment.append(chunk)
-            if on_partial and segment and len(segment) >= next_partial and vad.empty():
-                decoder.put(np.concatenate(segment))
-                next_partial += 13
-            while not vad.empty():
-                # Copy before pop: sherpa owns the segment buffer.
-                final = np.asarray(vad.front.samples, dtype="float32").copy()
-                vad.pop()
-                if not segment:
+            # LocalDive can temporarily buffer blocks while learning the echo delay.
+            # Feed every returned block in order, including for partial transcripts.
+            for chunk in chunks:
+                if on_level:
+                    meter = (meter + 1) % 4
+                    if not meter:
+                        on_level(float(np.sqrt(np.mean(chunk**2))))
+                if cancel.is_set():
+                    return
+                history.append(chunk)
+                vad.accept_waveform(chunk)
+                if vad.is_speech_detected() and not segment:
                     decoder.start()
                     on_start()
-                segment = []
-                history.clear()
-                if on_partial is None:  # unpaced offline file replay
-                    output(True, recognize(final))
-                else:
-                    decoder.put(final, True)
+                    segment = list(history)
+                    next_partial = len(segment) + 7
+                elif segment:
+                    segment.append(chunk)
+                if (
+                    on_partial
+                    and segment
+                    and len(segment) >= next_partial
+                    and vad.empty()
+                ):
+                    decoder.put(np.concatenate(segment))
+                    next_partial += 13
+                while not vad.empty():
+                    # Copy before pop: sherpa owns the segment buffer.
+                    final = np.asarray(vad.front.samples, dtype="float32").copy()
+                    vad.pop()
+                    if not segment:
+                        decoder.start()
+                        on_start()
+                    segment = []
+                    history.clear()
+                    if on_partial is None:  # unpaced offline file replay
+                        output(True, recognize(final))
+                    else:
+                        decoder.put(final, True)
