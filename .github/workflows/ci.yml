@@ -30,7 +30,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: python -m pip install --only-binary=:all: numpy==2.5.5 Pillow==13.0.0 ruff==0.17.7
+      - run: >-
+          python -m pip install --only-binary=:all: numpy==2.5.5 Pillow==13.0.0 ruff==0.17.7
       - run: ruff check app tests tools launch.py
       - run: ruff format --check app tests tools launch.py
       - run: python -m unittest discover -s tests -v
