@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONPATH: app
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  core:
+    name: Python tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --only-binary=:all: numpy==2.5.5 Pillow==13.0.0 ruff==0.17.7
+      - run: ruff check app tests tools launch.py
+      - run: ruff format --check app tests tools launch.py
+      - run: python -m unittest discover -s tests -v
+
+  windows:
+    name: Windows install and offline UI
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install the Windows runtime
+        run: .\setup.ps1 -UsePip
+      - name: Check installed dependencies
+        run: .\env\Scripts\python.exe -m pip check
+      - name: Test Windows dependencies
+        run: .\env\Scripts\python.exe -m unittest discover -s tests -v
+      - name: Qt offscreen with simulated controls and audio
+        run: .\ChawDive.cmd --ui-check

@@ -7,9 +7,17 @@ import launch
 
 
 class ConfigTest(unittest.TestCase):
+    def setUp(self):
+        # Keep OS settings needed for Windows home and TLS context discovery.
+        env = patch.dict(
+            os.environ,
+            {"CHAWDIVE_BASE_URL": "", "CHAWDIVE_MODEL": "", "CHAWDIVE_API_KEY": ""},
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_opt_in(self):
         with (
-            patch.dict(os.environ, {}, clear=True),
             patch("pathlib.Path.is_file", return_value=False),
         ):
             self.assertEqual(launch.settings(), {})
@@ -29,7 +37,6 @@ class ConfigTest(unittest.TestCase):
                 "CHAWDIVE_BASE_URL": "https://example.invalid/v1/",
                 "CHAWDIVE_MODEL": "demo",
             },
-            clear=True,
         ):
             c, route = launch.endpoint(launch.settings())
             self.assertIsInstance(c, http.client.HTTPSConnection)
@@ -45,7 +52,6 @@ class ConfigTest(unittest.TestCase):
                     "CHAWDIVE_BASE_URL": "http://127.0.0.1:8000/v1",
                     "CHAWDIVE_MODEL": "demo",
                 },
-                clear=True,
             ),
             patch("http.client.HTTPConnection") as http,
         ):

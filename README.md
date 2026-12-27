@@ -1,5 +1,7 @@
 # ChawDive
 
+[![CI](https://github.com/9penny/chawdive/actions/workflows/ci.yml/badge.svg)](https://github.com/9penny/chawdive/actions/workflows/ci.yml) · [开发交接](HANDOFF.md) · [架构](docs/architecture.md) · [路线图](ROADMAP.md)
+
 **用中文和 Windows 桌面助手说话，边看边问，随时打断。**
 
 A Windows desktop assistant with local full-duplex Mandarin speech, live captions and opt-in window monitoring. Confirm each click yourself.

@@ -54,3 +54,24 @@ $env:PYTHONPATH = "app"
 在 WSL 的项目根目录运行 `python3 launch.py --setup` 把运行副本和启动器安装到 Windows 的 `%LOCALAPPDATA%\ChawDive`。前提是 Windows 已装 uv 或 Python 3.12。后续在 WSL 运行 `python3 launch.py --deploy` 更新副本。该操作会覆盖此目录中同名的项目文件，开发请修改 WSL 源码。也可用 `CHAWDIVE_WINDOWS_DIR` 指定 Windows 目录对应的 WSL 路径。
 
 部署时生成的 `wsl.json` 存放发行版、用户和源码路径，不能分享或提交。Windows 副本通过 WSL 执行模型请求，模型密钥留在 WSL。更换 WSL 视觉配置后重新部署。直接在 Windows 设置 `CHAWDIVE_BASE_URL` 和 `CHAWDIVE_MODEL` 会优先使用 Windows 配置。
+
+## 依赖与持续集成
+
+`requirements.txt` 描述直接依赖，`requirements-windows.lock` 保存 Windows x64、Python 3.12 实际安装的完整版本及可接受的包哈希。安装器只接受带匹配哈希的二进制分发。更新依赖时，在 Windows 项目根目录用 uv 重新解析并审查差异。
+
+```powershell
+uv pip compile requirements.txt --python-version 3.12 --python-platform windows --generate-hashes --no-build --no-annotate --no-header -o requirements-windows.lock
+.\setup.ps1
+uv pip check --python env\Scripts\python.exe
+.\ChawDive.cmd --ui-check
+```
+
+`setup.ps1 -UsePip` 使用 PATH 上的 Python 3.12 和标准 venv，适合 CI 或没有 uv 的环境。更新 NumPy 或 Pillow 时同时核对 [CI](../.github/workflows/ci.yml) 的 Linux 测试依赖。
+
+```bash
+ruff check app tests tools launch.py
+ruff format --check app tests tools launch.py
+PYTHONPATH=app python3 -m unittest discover -s tests -v
+```
+
+合并请求、推送 main 和手动运行都会触发 CI。Linux 检查 Ruff 和核心测试。Windows 新建环境并校验依赖、单测和离屏 Qt 交互。两者都不下载语音模型、不使用设备密钥、不调用外部推理，不发布软件包。涉及真实外放、窗口操作和在线推理的验收单独记录。

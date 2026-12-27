@@ -170,7 +170,7 @@ def main():
     if "--deploy" in sys.argv:
         return
     if "--setup" in sys.argv and os.name != "nt":
-        for f in ["requirements.txt", "setup.ps1"]:
+        for f in ["requirements.txt", "requirements-windows.lock", "setup.ps1"]:
             shutil.copyfile(ROOT / f, WIN / f)
         subprocess.run(
             [
