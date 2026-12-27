@@ -2,7 +2,11 @@ import ctypes
 import sys
 
 ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-if "--voice-check" in sys.argv:
+if "--realtime-check" in sys.argv:
+    from speechcheck import realtime
+
+    realtime()
+elif "--voice-check" in sys.argv:
     from speechcheck import run
 
     run()

@@ -206,6 +206,14 @@ def main():
     )
     lock = threading.Lock()
 
+    def respond(req, msg):
+        try:
+            with lock:
+                proc.stdin.write((json.dumps(dict(msg, id=req["id"])) + "\n").encode())
+                proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+
     def reply(req):
         if "--integration" in sys.argv:
             print("integration image payload", len(req["image"]), flush=True)
@@ -221,17 +229,19 @@ def main():
             subprocess.SubprocessError,
         ):
             msg = {"error": "视觉模型暂时无法回答，请检查配置和网络。"}
-        try:
-            with lock:
-                proc.stdin.write((json.dumps(dict(msg, id=req["id"])) + "\n").encode())
-                proc.stdin.flush()
-        except (BrokenPipeError, OSError):
-            pass
+        respond(req, msg)
 
+    # A blocked endpoint must never build up a queue of screenshots to send later.
+    running = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         for line in proc.stdout:
             if line.startswith(b"CHAW "):
-                pool.submit(reply, json.loads(line[5:]))
+                req = json.loads(line[5:])
+                running = [job for job in running if not job.done()]
+                if len(running) < 2:
+                    running.append(pool.submit(reply, req))
+                else:
+                    respond(req, {"error": "视觉模型仍在忙，请稍后重试。"})
             else:
                 print(line.decode("utf-8", "replace").strip(), flush=True)
     sys.exit(proc.wait())

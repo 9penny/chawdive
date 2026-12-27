@@ -9,7 +9,9 @@ from pathlib import Path
 
 import desktop
 import voice
-from core import MAX_CHOICES, Session, choose, direct, intent, visual
+from core import MAX_CHOICES, Session, choose, direct, intent, text, visual
+from live import fingerprint
+from live_panel import LiveControls
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -166,6 +169,7 @@ class Panel(QWidget):
         go.setObjectName("go")
         go.clicked.connect(self.send)
         row.addWidget(go)
+        self.live = LiveControls(self, box)
         row = QHBoxLayout()
         box.addLayout(row)
         self.answer = QLabel()
@@ -257,10 +261,15 @@ class Panel(QWidget):
                 badge.update()
         self.choice_bar.show()
 
-    def reset(self):
+    def clear_hint(self):
         self.session.stop()
         self.request = None
         self.hide_targets()
+
+    def reset(self):
+        self.live.close()
+        self.audio_version = None
+        self.clear_hint()
         self.note(
             "已切换窗口。输入问题或打开麦克风。"
             if self.pick.currentData()
@@ -268,6 +277,7 @@ class Panel(QWidget):
         )
 
     def interrupt(self, *args):
+        self.live.interrupt()
         # A correction invalidates pending work. Keep a completed hint for "it".
         if self.session.pending:
             self.note("已取消待确认的点击。请告诉我新的目标。")
@@ -280,7 +290,7 @@ class Panel(QWidget):
     def halt(self):
         self.reset()
         self.note(
-            "任务已停，仍在听。按「关麦」结束收音。"
+            "任务和看屏已停，仍在听。按「关麦」结束收音。"
             if self.mic.isChecked()
             else "任务已停止，待确认动作已清除。"
         )
@@ -294,13 +304,15 @@ class Panel(QWidget):
                     self.halt()
                 self.last_esc = now
             self.esc = down
+        if self.live.watch:
+            self.live.watch.poll(self.events)
         if self.session.last:
             try:
                 if (
                     self.rect_at_hint != desktop.bounds(self.session.window)
                     or time.monotonic() >= self.session.expires
                 ):
-                    self.reset()
+                    self.clear_hint()
                     self.note("窗口已变动或提示已过期，请重新定位。")
             except ValueError:
                 self.reset()
@@ -311,9 +323,14 @@ class Panel(QWidget):
         if self.mic_cancel:
             self.mic_cancel.set()
         self.mic_cancel = None
+        self.audio_version = None
+        self.live.caption.hide()
+        self.live.caption.clear()
         if not on:
             self.mic.setText("开麦")
-            self.halt()
+            self.live.interrupt()
+            self.clear_hint()
+            self.note("已关麦。持续看屏仍开启。" if self.live.watch else "已关麦。")
             return
         self.mic.setText("关麦")
         self.note("正在启用本地语音，音频留在本机。")
@@ -331,6 +348,7 @@ class Panel(QWidget):
                     lambda: tell("start"),
                     lambda s: tell("text", s),
                     lambda: tell("ready"),
+                    lambda s: tell("partial", s),
                 )
             except Exception:  # noqa: BLE001 - isolate native driver failures from the GUI
                 tell("error")
@@ -344,7 +362,48 @@ class Panel(QWidget):
             self.submit(task)
 
     def submit(self, task):
+        self.live.interrupt()
+        command = text(task)
+        if command in {
+            "关麦",
+            "关闭麦克风",
+            "关掉麦克风",
+            "关掉麦",
+            "停止听写",
+            "静音麦克风",
+            "别听了",
+        }:
+            self.mic.setChecked(False)
+            return
+        if command in {"停止朗读", "关闭朗读", "别念了", "不要读了"}:
+            self.live.narrate.setChecked(False)
+            return
+        if command in {
+            "关闭看屏",
+            "停止看屏",
+            "停止共享",
+            "取消共享",
+            "别看了",
+            "不要看了",
+            "停止观察",
+            "暂停看屏",
+            "关闭持续看屏",
+            "别看屏幕了",
+            "停止跟踪",
+        }:
+            self.live.toggle_watch(False)
+            return
         w = self.pick.currentData()
+        watch = self.live.watch
+        if command in {"盯进度", "帮我盯进度", "盯着进度", "帮我盯着进度", "跟踪进度"}:
+            self.live.toggle_progress(True)
+            return
+        if (
+            watch
+            and watch.prompt
+            and command in {"现在呢", "然后呢", "再看看", "再看一下", "现在怎么样了"}
+        ):
+            task = watch.prompt
         previous = self.session.context(w)
         kind = intent(task, choosing=bool(previous and previous.choices))
         if kind == "stop":
@@ -352,6 +411,20 @@ class Panel(QWidget):
             return
         if not w:
             self.note("请先选择一个窗口。")
+            return
+        if (
+            watch
+            and watch.local
+            and any(word in command for word in ("进度", "百分之", "多少", "现在呢"))
+        ):
+            self.clear_hint()
+            msg = (
+                f"当前进度 {watch.percent}%。"
+                if watch.percent is not None
+                else "暂时没有唯一的可读进度条。"
+            )
+            self.note(msg)
+            self.live.speak(msg)
             return
         if kind == "follow":
             self.ask_confirm()
@@ -387,14 +460,28 @@ class Panel(QWidget):
                     return
                 if v != self.session.version:
                     return
+                if watch and watch.local:
+                    self.events.emit(
+                        (
+                            "error",
+                            v,
+                            "本机进度模式不截图。可按名称找按钮，或改用持续看屏。",
+                        )
+                    )
+                    return
                 if os.environ.get("CHAWDIVE_VISION") != "1":
                     self.events.emit(
                         ("error", v, "未找到唯一匹配的按钮。可配置视觉模型获取指引。")
                     )
                     return
-                rect, data = desktop.capture(w)
+                if watch:
+                    rect, im = desktop.window_image(w)
+                    data, signature = desktop.jpeg(im), fingerprint(im)
+                else:
+                    rect, data = desktop.capture(w)
+                    signature = None
                 if v == self.session.version:
-                    self.events.emit(("image", v, w, rect, task, data))
+                    self.events.emit(("image", v, w, rect, task, data, signature))
             except Exception:  # noqa: BLE001 - isolate native driver failures from the GUI
                 self.events.emit(("error", v, "无法读取目标窗口，请将它还原后重试。"))
 
@@ -448,8 +535,27 @@ class Panel(QWidget):
 
         desktop.worker(execute)
 
+    def send_image(self, key, question, image):
+        print(
+            "CHAW " + json.dumps({"id": key, "question": question, "image": image}),
+            flush=True,
+        )
+
     def receive(self, event):
         kind, v, *data = event
+        if kind == "progress":
+            self.live.update_progress(v, data[0])
+            return
+        if kind == "frame":
+            self.live.frame(v, data[0])
+            return
+        if kind == "speech-error":
+            self.live.narrate.setChecked(False)
+            self.note("系统朗读不可用，请检查 Windows 语音包。")
+            return
+        if isinstance(v, str) and v.startswith("live-"):
+            self.live.response(v, kind, data[0])
+            return
         if kind == "audio":
             if v != self.mic_cancel:
                 return
@@ -457,12 +563,21 @@ class Panel(QWidget):
             if t == "start":
                 self.interrupt()
                 self.audio_version = self.session.version
-                self.note("在听…")
+                self.live.caption.setText("正在听…")
+                self.live.caption.show()
+                self.note("说完后我再处理。")
+            elif t == "partial" and self.audio_version == self.session.version:
+                self.live.caption.setText("听写中  " + s[-88:])
+                self.adjustSize()
             elif t == "ready":
                 self.note("正在本机听写。说「停」会停止当前任务。")
             elif t == "text":
                 if self.audio_version == self.session.version or intent(s) == "stop":
-                    self.submit(s)
+                    self.live.caption.setText("你说  " + s[-88:])
+                    if not s or (self.live.speaker.echo(s) and intent(s) != "stop"):
+                        self.note("请再说一遍。")
+                    else:
+                        self.submit(s)
                 self.audio_version = None
             elif t == "error":
                 self.mic.setChecked(False)
@@ -475,6 +590,7 @@ class Panel(QWidget):
             try:
                 hint = visual(data[0], rect[2] - rect[0], rect[3] - rect[1])
             except (TypeError, ValueError):
+                self.request = None
                 self.note("没有可靠的指引，请描述得更具体一些。")
                 return
             self.receive(("hint", v, w, rect, hint))
@@ -482,6 +598,7 @@ class Panel(QWidget):
         if v != self.session.version:
             return
         if kind in ("status", "error"):
+            self.request = None
             self.note(data[0])
             return
         w, rect, *args = data
@@ -494,11 +611,15 @@ class Panel(QWidget):
         if kind == "image":
             self.request = (v, w, rect)
             self.note("正在分析选定窗口 · " + args[0][:55])
-            print(
-                "CHAW " + json.dumps({"id": v, "question": args[0], "image": args[1]}),
-                flush=True,
-            )
+            watch = self.live.watch
+            if watch:
+                watch.prompt = args[0][:540]
+                watch.scene.sample(rect, args[2], time.monotonic())
+                watch.scene.interrupt()
+                watch.manual_revision = watch.scene.revision
+            self.send_image(v, args[0], args[1])
             return
+        self.request = None
         hint = args[0]
         if not self.session.accept(v, w, hint):
             return
@@ -512,9 +633,17 @@ class Panel(QWidget):
             self.act.show()
         elif hint.point:
             self.marker.at((rect[0] + hint.point[0], rect[1] + hint.point[1]))
+        if self.live.watch:
+            if hint.choices or hint.button:
+                self.live.watch.prompt = ""
+            self.live.watch.summary = hint.message
         self.note(hint.message + (" · 仅指引" if hint.point else ""))
+        self.live.speak(hint.message)
 
     def closeEvent(self, event):
+        self.timer.stop()
+        self.live.close()
+        self.live.speaker.close()
         self.session.stop()
         if self.mic_cancel:
             self.mic_cancel.set()
@@ -570,6 +699,45 @@ def practice():
         pair.addWidget(choice)
     box.addLayout(pair)
     box.addWidget(status)
+    if "--integration" not in sys.argv:
+        row = QHBoxLayout()
+        progress = QProgressBar()
+        progress.setTextVisible(False)
+        progress.setFixedHeight(18)
+        progress.setStyleSheet(
+            "QProgressBar{background:#dae5e8;border:0;border-radius:7px} QProgressBar::chunk{background:#e85226;border-radius:7px}"
+        )
+        label = QLabel()
+
+        def update_progress(value):
+            progress.setValue(value)
+            label.setText(f"导出进度  {value}%")
+
+        update_progress(20)
+        advance = QPushButton("模拟导出")
+        advance.setObjectName("advance")
+        animation = QTimer(dialog)
+
+        def step():
+            update_progress(progress.value() + 5)
+            if progress.value() >= 80:
+                animation.stop()
+
+        def animate():
+            if progress.value() >= 80:
+                update_progress(20)
+            else:
+                animation.start(90)
+
+        animation.timeout.connect(step)
+        advance.clicked.connect(animate)
+        row.addWidget(label)
+        row.addWidget(progress, 1)
+        row.addWidget(advance)
+        box.addLayout(row)
+    if "--live-check" in sys.argv:
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        QTimer.singleShot(65000, dialog.close)
     if "--integration" in sys.argv:
         dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         QTimer.singleShot(30000, dialog.close)
@@ -591,16 +759,26 @@ def run():
         dialog = practice()
         print(os.getpid(), flush=True)
         gone = threading.Event()
+        simulate = threading.Event()
 
         def watch_owner():
             try:
-                os.read(sys.stdin.fileno(), 1)
+                while os.read(sys.stdin.fileno(), 1) == b"+":
+                    simulate.set()
             finally:
                 gone.set()
 
         threading.Thread(target=watch_owner, daemon=True).start()
         owner_check = QTimer(dialog)
-        owner_check.timeout.connect(lambda: app.quit() if gone.is_set() else None)
+
+        def check_owner():
+            if gone.is_set():
+                app.quit()
+            elif simulate.is_set() and "--live-check" in sys.argv:
+                simulate.clear()
+                dialog.findChild(QPushButton, "advance").click()
+
+        owner_check.timeout.connect(check_owner)
         owner_check.start(400)
         return app.exec()
     p = Panel()
@@ -630,7 +808,11 @@ def run():
     threading.Thread(target=answers, daemon=True).start()
     p.show()
     testing = "--integration" in sys.argv
-    if "--practice" in sys.argv or testing:
+    watching = any(
+        flag in sys.argv
+        for flag in ("--live-check", "--live-model-check", "--progress-check")
+    )
+    if "--practice" in sys.argv or testing or watching:
         p.practice = subprocess.Popen(
             [
                 sys.executable,
@@ -639,7 +821,7 @@ def run():
                 str(Path(__file__).resolve().with_name("main.py")),
                 "--sample",
             ]
-            + (["--integration"] if testing else []),
+            + (["--integration"] if testing else ["--live-check"] if watching else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -652,6 +834,11 @@ def run():
             for i in range(1, p.pick.count()):
                 if p.pick.itemData(i).pid == p.practice_pid:
                     p.pick.setCurrentIndex(i)
+                    if watching:
+                        from livecheck import exercise
+
+                        exercise(app, p, p.pick.currentData())
+                        return
                     if testing:
                         from integration import exercise
 
@@ -662,6 +849,8 @@ def run():
                 QTimer.singleShot(450, attach)
 
         QTimer.singleShot(500, attach)
+        if watching:
+            QTimer.singleShot(60000, lambda: app.exit(39))
         if testing:
             QTimer.singleShot(28000, lambda: app.exit(3))
     code = app.exec()

@@ -109,10 +109,7 @@ def invoke(w, button, valid, choices=()):
         raise ValueError("应用没有接受按钮调用。")
 
 
-def capture(w):
-    import base64
-    import io
-
+def window_image(w):
     from PIL import ImageGrab
 
     rect = bounds(w)
@@ -120,9 +117,21 @@ def capture(w):
     if rect != bounds(w) or im.width < 30 or im.height < 30:
         raise ValueError("窗口变化，请再试。")
     im.thumbnail((1280, 1280))
+    return rect, im.convert("RGB")
+
+
+def jpeg(im):
+    import base64
+    import io
+
     buf = io.BytesIO()
-    im.convert("RGB").save(buf, format="JPEG", quality=75)
-    return rect, base64.b64encode(buf.getvalue()).decode("ascii")
+    im.save(buf, format="JPEG", quality=75)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def capture(w):
+    rect, im = window_image(w)
+    return rect, jpeg(im)
 
 
 def worker(fn):
@@ -131,3 +140,31 @@ def worker(fn):
             fn()
 
     threading.Thread(target=run, daemon=True).start()
+
+
+def progress(w):
+    """Read exactly one visible progress bar. No capture or OCR fallback."""
+    bounds(w)
+    root = auto.ControlFromHandle(w.handle)
+    if not root or root.ProcessId != w.pid:
+        raise ValueError("窗口已变化")
+    api = auto.uiautomation._AutomationClient.instance().IUIAutomation
+    cond = api.CreatePropertyCondition(30003, auto.ControlType.ProgressBarControl)
+    found = root.Element.FindAll(4, cond)
+    if not found:
+        return None
+    bars = []
+    for index in range(found.Length):
+        c = auto.Control.CreateControlFromElement(found.GetElement(index))
+        if c.ProcessId == w.pid and not c.IsOffscreen and not c.IsPassword:
+            bars.append(c)
+    if len(bars) != 1:
+        return None
+    pattern = bars[0].GetRangeValuePattern()
+    if not pattern:
+        return None
+    a, b, v = pattern.Minimum, pattern.Maximum, pattern.Value
+    if b <= a or not a <= v <= b:
+        return None
+    # Never round incomplete work up to 100%.
+    return 100 if v == b else min(99, int(100 * (v - a) / (b - a)))

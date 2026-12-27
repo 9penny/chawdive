@@ -115,9 +115,76 @@ def test(app, p, phrases=None):
         capture.assert_not_called()
         p.pick.setCurrentIndex(0)
         assert not p.session.pending and not p.act.isVisible()
+        p.pick.setCurrentIndex(1)
+        test_live(app, p, w, rect, invoke)
         print(
             "UI OK: guide, follow, stop, explicit confirm, delayed reply, window change",
             flush=True,
         )
         p.close()
     return 0
+
+
+def test_live(app, p, window, rect, invoke):
+    import time
+
+    from live import fingerprint
+    from PIL import Image
+    from watch import Frame
+
+    black = Image.new("RGB", (320, 180), "black")
+    white = Image.new("RGB", (320, 180), "white")
+    first = Frame(rect, fingerprint(black), black)
+    next_frame = Frame(rect, fingerprint(white), white)
+    calls = invoke.call_count
+    with (
+        patch.object(desktop, "identity", return_value=window),
+        patch.object(p, "send_image") as dispatch,
+        patch.object(p.live.speaker, "stop") as silence,
+    ):
+        p.live.start(window)
+        watch = p.live.watch
+        p.receive(("frame", watch, first))
+        watch.scene.changed_at = time.monotonic() - 1
+        p.receive(("frame", watch, first))
+        assert dispatch.call_count == 1
+        key = dispatch.call_args.args[0]
+        p.receive(("frame", watch, next_frame))
+        p.receive(("reply", key, '{"reply":"旧画面","point":[250,400]}'))
+        assert "旧画面" not in p.answer.text() and not p.marker.isVisible()
+        watch.scene.next_send = 0
+        watch.scene.changed_at = time.monotonic() - 1
+        p.receive(("frame", watch, next_frame))
+        assert dispatch.call_count == 2
+        key = dispatch.call_args.args[0]
+        silence.reset_mock()
+        p.receive(("audio", p.mic_cancel, "start", ""))
+        assert silence.called
+        p.receive(("audio", p.mic_cancel, "partial", "帮我点"))
+        assert "帮我点" in p.live.caption.text() and not p.session.pending
+        p.receive(("reply", key, '{"reply":"被打断的回答"}'))
+        assert "被打断" not in p.answer.text()
+        p.receive(("audio", p.mic_cancel, "text", "先停一下。"))
+        assert watch.closed.is_set() and not p.live.watch
+        p.receive(("frame", watch, first))
+        assert dispatch.call_count == 2
+        p.submit("帮我盯着进度")
+        local = p.live.watch
+        assert local.local
+        p.receive(("progress", local, 27))
+        p.submit("现在到多少了？")
+        assert "27%" in p.answer.text()
+        p.submit("这个界面有什么")
+        assert dispatch.call_count == 2
+        p.submit("停止跟踪")
+        assert local.closed.is_set()
+        p.live.start(window)
+        watch = p.live.watch
+        p.pick.setCurrentIndex(0)
+        assert watch.closed.is_set()
+        p.receive(("frame", watch, first))
+        assert dispatch.call_count == 2 and invoke.call_count == calls
+        print(
+            "Watch UI PASS: discard stale scenes, speech interruption, stop, switch",
+            flush=True,
+        )
