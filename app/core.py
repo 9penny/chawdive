@@ -25,13 +25,28 @@ class Hint:
     message: str
     point: tuple | None = None
     button: Button | None = None
+    choices: tuple[Button, ...] = ()
+
+    def label(self):
+        number = f"{self.choices.index(self.button) + 1} 号" if self.choices else ""
+        return f"{number}「{self.button.name}」"
+
+
+_DIGITS = "一二三四五六七八九"
+MAX_CHOICES = len(_DIGITS)
+_SELECTOR = re.compile(
+    r"(?:不对|不是这个是|不是这个|我要的是|我要|请|帮我|换成|换|选|改成|点击|点)*"
+    r"(?:(?:第)?([1-9一二三四五六七八九])(?:个|号)?|"
+    r"(?:最)?([左右上下])(?:边|面|侧|方)?(?:的)?(?:那个|这个|一个)?|另一个)"
+    r"(?:按钮|的)?"
+)
 
 
 def text(s):
     return re.sub(r"[\s，。！？、！?：:,“”‘’「」!]+", "", s).casefold()
 
 
-def intent(s):
+def intent(s, *, choosing=False):
     s = text(s)
     if any(
         t in s
@@ -63,20 +78,100 @@ def intent(s):
         "帮我打开",
     }:
         return "follow"
+    if _SELECTOR.fullmatch(s):
+        return "choose"
+    # Do not send an unclear reference to vision or reuse the old selection.
+    if (
+        choosing
+        and len(s) <= 14
+        and (
+            s.startswith(("不对", "不是这个", "换成", "改成", "换", "第"))
+            or s.endswith(("那个", "那个的", "这个", "这个的"))
+        )
+    ):
+        return "choose"
     return "find"
 
 
+def _group(q, buttons):
+    return tuple(
+        sorted(
+            (b for b in buttons if q and text(b.name) == q),
+            key=lambda b: (b.bounds[1], b.bounds[0], b.runtime_id),
+        )
+    )
+
+
+def valid_target(button, choices, buttons):
+    expected = choices or (button,)
+    return button in expected and _group(text(button.name), buttons) == expected
+
+
 def direct(s, buttons):
-    """Resolve an unambiguous named button. Do not infer from a substring."""
+    """Offer same-name candidates without inferring a click from a substring."""
     q = re.sub(
         "^(请帮我|请问|请|帮我|我要|我想|给我|找一下|找到|点击|点一下|点|指一下|指出|打开)+",
         "",
         text(s),
     )
     q = re.sub("(按钮|在哪里|在哪儿|在哪|怎么找|在什么地方|的位置|一下|呢)+$", "", q)
-    matches = [b for b in buttons if q and text(b.name) == q]
+    matches = _group(q, buttons)
     if len(matches) == 1:
         return Hint("找到了「" + matches[0].name + "」", button=matches[0])
+
+    if len(matches) > MAX_CHOICES:
+        return Hint("同名按钮太多，请缩小范围或手动选择。")
+    if len(matches) > 1 and len({b.runtime_id for b in matches}) == len(matches):
+        if len({b.bounds for b in matches}) != len(matches):
+            return Hint("同名按钮重叠，请手动选择。")
+        return Hint(
+            f"有 {len(matches)} 个「{matches[0].name}」，请说编号或方位。",
+            choices=matches,
+        )
+
+
+def choose(hint, phrase, buttons):
+    """Match against the exact group the user saw, with a fresh UIA snapshot."""
+    group = hint.choices
+    if not group or _group(text(group[0].name), buttons) != group:
+        raise ValueError("按钮已变化，请重新查找。")
+    selector = _SELECTOR.fullmatch(text(phrase))
+    if not selector:
+        return Hint(
+            f"没能确定「{phrase[:18]}」指哪个，请说编号或点选下方数字。", choices=group
+        )
+    number, side = selector.groups()
+    pick = None
+    if number:
+        i = _DIGITS.index(number) if number in _DIGITS else int(number) - 1
+        if i < len(group):
+            pick = group[i]
+    elif side:
+        axis = 0 if side in "左右" else 1
+        ordered = sorted(group, key=lambda b: b.bounds[axis], reverse=side in "右下")
+        # Require separation from every other candidate along the requested axis.
+        first = ordered[0]
+        if side in "左上":
+            separate = all(
+                first.bounds[axis + 2] <= b.bounds[axis] for b in ordered[1:]
+            )
+        else:
+            separate = all(
+                first.bounds[axis] >= b.bounds[axis + 2] for b in ordered[1:]
+            )
+        if separate:
+            pick = first
+    elif len(group) == 2 and hint.button in group:
+        pick = group[1 - group.index(hint.button)]
+    if not pick:
+        return Hint(
+            f"不能确定是哪一个，请说 1 到 {len(group)} 之间的编号。", choices=group
+        )
+    return Hint(
+        f"已选 {group.index(pick) + 1} 号「{pick.name}」，可以改选。",
+        button=pick,
+        choices=group,
+    )
 
 
 def visual(raw, width, height):
@@ -126,14 +221,21 @@ class Session:
         self.expires = time.monotonic() + 30
         return True
 
+    def context(self, window):
+        if self.last and self.window == window and time.monotonic() < self.expires:
+            return self.last
+        return None
+
     def follow(self, window):
-        if not self.last or self.window != window or time.monotonic() >= self.expires:
+        if not self.context(window):
             self.stop()
             return "请先告诉我目标在哪个位置。"
+        if self.last.choices and not self.last.button:
+            return "请先说按钮编号，例如「第二个」。"
         if not self.last.button:
             return "这是视觉标注，请手动点击。"
         self.pending = self.last.button
-        return "即将点击「" + self.pending.name + "」，请按确认。"
+        return f"即将点击 {self.last.label()}，请按确认。"
 
     def take(self, window):
         target = self.pending

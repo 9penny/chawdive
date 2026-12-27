@@ -13,7 +13,7 @@ elif "--check" in sys.argv:
 else:
     import os
 
-    if "--ui-check" in sys.argv:
+    if "--ui-check" in sys.argv or "--choice-voice-check" in sys.argv:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from panel import run
 

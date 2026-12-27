@@ -11,7 +11,7 @@
 | 项目与文件 | 源码中值得保留的做法 | 在 ChawDive 的选择 |
 |---|---|---|
 | [UltraDive](https://github.com/ReallyFloppyPenguin/UltraDive/blob/ac121b5/ultradive/agent.py) | `_to_model_px` 将千分比映射到图像像素，`_execute` 区分指示与点击 | 坐标只转换一次，越界丢弃。只给模型回复文字和标记点两种输出 |
-| [Wingmode](https://github.com/fursonek/wingmode/blob/51cad11/crates/wingmode-agent/src/pilot/mod.rs) | `TierPolicy::pick` 考虑控件树是否完整以及浏览器外壳 | 只有名称唯一才走本地按钮匹配，画布和重名控件转视觉。浏览器同名元素仍需上下文消歧 |
+| [Wingmode](https://github.com/fursonek/wingmode/blob/51cad11/crates/wingmode-agent/src/pilot/mod.rs) | `TierPolicy::pick` 考虑控件树是否完整以及浏览器外壳 | 名称唯一时直接定位，重名时优先本地编号。方位不清时由用户选择编号 |
 | [Freefall](https://github.com/walidboulanouar/freefall/blob/23c2f77/src/freefall/brain/loop.py) | `interrupt` 处理用户接管和未完成的目标切换 | 每次改口递增版本，旧回复不再显示。一次确认消费一个目标 |
 | [QwenDive](https://github.com/SSS-Sunshine/QwenDive/blob/b1d63da/client/uia_inspector.py) | 从 UIA 读取控件边界和名称，客户端另有语音抢断 | 浮窗会改变前台窗口，所以始终通过已选窗口句柄查询。按钮执行前重新获取控件 |
 | [Windows-MCP](https://github.com/CursorTouch/Windows-MCP/blob/1a45a3e/src/windows_mcp/uia/controls.py) | 通过 `ControlFromHandle` 和 InvokePattern 直接访问控件 | 直接调用 uiautomation 库，用户的物理鼠标保持原位。未注册 MCP |
@@ -25,6 +25,12 @@
 - 实际练习窗口在 3840 × 2160 桌面上运行。一次视觉回复给出中心点，转换后与 UIA 按钮中心纵向相差约 23 个物理像素。视觉结果只做提示。先取消确认，再次请求后由程序模拟按下确认按钮，目标窗口反馈“练习回调 · 保存”。一次早期测试中按钮被遮挡，调用被拒。最后测试只对练习窗口置顶，保留遮挡检查。
 - 语音链路按 512 个样本分块回放三条本地合成语音。静音阈值 270 ms 会把“先停一下，不要发送”拆成两句，调整为 460 ms 后，原环境能完整转写三条。公开版的独立安装复测中，三个关键词都被识别，但“先停一下”被转写为“坚停一下”。该测试只验证分句和关键词，尚需真人复测。
 - 离屏界面检查覆盖指引、跟进、确认、延迟回复、停止与换窗。格式测试覆盖 Markdown 包裹、非法坐标和额外动作。语音识别、视觉定位和测试窗口调用分别验证过，尚未验证真人连续对话的端到端表现。
+
+## 同名控件与改口
+
+同名按钮的编号绑定到当次窗口中可见、可用的按钮集合。用户改口时清空待确认动作，保留该组按钮供再次选择。重新匹配和调用前均校验名称、UIA 运行时标识和边界。编号不是永久控件 ID。列表更新后，若应用复用了同一控件且其名称、位置和运行时标识都没变，仍需人核对对应的业务内容。
+
+在 Windows 练习窗口中，先选右边的“查看”，进入待确认状态后改口选择左边，再次确认后收到左侧回调。离屏测试另验证了刷新、换窗和取消。同一轮用 Windows Huihui 合成 8 句后连续回放，两个方位短语都被误听，系统两次要求重新选择编号。补说“第二个”和“第一个”后均选对，停止后没有待执行动作。这验证了编号回退，未验证真人方位语音识别率。
 
 ## 下一步建议
 

@@ -9,6 +9,71 @@ from PySide6.QtCore import QTimer
 def exercise(app, p, w):
     attempts = 0
 
+    def duplicates(window, step=0):
+        if (
+            not p.practice
+            or p.practice.poll() is not None
+            or window.pid != p.practice_pid
+            or p.pick.currentData() != window
+        ):
+            app.exit(10)
+            return
+        if step == 0:
+            p.submit("查看按钮在哪？")
+        elif step in (1, 2, 3):
+            hint = p.session.last
+            if not hint:
+                QTimer.singleShot(200, lambda: duplicates(window, step))
+                return
+            if len(hint.choices) != 2:
+                app.exit(11)
+                return
+            left, right = hint.choices
+            if step == 1:
+                if hint.button or p.act.isVisible():
+                    app.exit(12)
+                    return
+                p.grab().save("panel-choices.png")
+                print("numbered", [b.point for b in p.badges], flush=True)
+                p.submit("右边那个")
+            elif step == 2:
+                p.submit("帮我点")
+                if p.session.pending != right:
+                    app.exit(13)
+                    return
+                p.submit("不对，换左边的")
+                if p.session.pending:
+                    app.exit(14)
+                    return
+            else:
+                if hint.button != left or p.session.pending:
+                    app.exit(15)
+                    return
+                p.submit("帮我点")
+                if (
+                    p.session.pending != left
+                    or desktop.identity(window.handle) != window
+                ):
+                    app.exit(16)
+                    return
+                print("correction", p.answer.text(), flush=True)
+                p.act.click()
+        else:
+            current = desktop.identity(window.handle)
+            if (
+                current
+                and current.pid == window.pid
+                and current.title == "练习回调 · 左侧查看"
+            ):
+                print("practice integration PASS", current.title, flush=True)
+                app.exit(0)
+                return
+            if step > 10 or current != window:
+                print("unexpected callback", p.answer.text(), flush=True)
+                app.exit(17)
+                return
+        QTimer.singleShot(450, lambda: duplicates(window, step + 1))
+
     def drive(step=0):
         nonlocal attempts
         if not p.practice or p.practice_pid != w.pid or p.practice.poll() is not None:
@@ -80,8 +145,13 @@ def exercise(app, p, w):
             current = desktop.identity(w.handle)
             print("observed", current, p.answer.text(), flush=True)
             if current and current.title == "练习回调 · 保存" and current.pid == w.pid:
-                print("practice integration PASS", flush=True)
-                app.exit(0)
+                p.refresh()
+                for index in range(1, p.pick.count()):
+                    if p.pick.itemData(index) == current:
+                        p.pick.setCurrentIndex(index)
+                        duplicates(current)
+                        return
+                app.exit(8)
                 return
             if step > 6:
                 app.exit(5)

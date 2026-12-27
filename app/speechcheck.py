@@ -10,16 +10,13 @@ import numpy as np
 import voice
 
 
-def run():
+def transcribe(paths):
     cancel = threading.Event()
     samples = []
-    for n in range(3):
-        with wave.open(
-            str(
-                Path(os.environ.get("CHAWDIVE_AUDIO_FIXTURES", "fixtures"))
-                / f"voice{n}.wav"
-            )
-        ) as w:
+    for path in paths:
+        with wave.open(str(path)) as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+                raise ValueError("Use mono 16 kHz 16-bit PCM audio.")
             samples.extend(
                 [
                     np.zeros(12000, dtype="float32"),
@@ -52,5 +49,19 @@ def run():
     with patch("sounddevice.InputStream", return_value=Audio()):
         voice.listen(cancel, lambda: starts.append(1), captured.append, lambda: None)
     print("ASR/VAD segments:", len(starts), captured)
-    assert len(starts) == len(captured) == 3
+    assert len(starts) == len(captured)
+    return captured
+
+
+def run():
+    root = Path(os.environ.get("CHAWDIVE_AUDIO_FIXTURES", "fixtures"))
+    captured = transcribe(root / f"voice{n}.wav" for n in range(3))
+    assert len(captured) == 3
     assert all(s in phrase for s, phrase in zip(["保存", "计算器", "停"], captured))
+
+
+def choice_phrases():
+    root = Path(os.environ.get("CHAWDIVE_AUDIO_FIXTURES", "fixtures"))
+    phrases = transcribe(root / f"choice{n}.wav" for n in range(8))
+    assert len(phrases) == 8
+    return phrases

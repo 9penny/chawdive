@@ -1,19 +1,21 @@
 """Exercise UI transitions with an offscreen Qt platform and a simulated input surface."""
 
+import threading
 from unittest.mock import patch
 
 import desktop
 from core import Button, Window
 
 
-def test(app, p):
+def test(app, p, phrases=None):
     w = Window(42, 7, "ChawDive · 练习窗口")
     b = Button("保存", (1, 2), (300, 200, 400, 250))
     rect = (0, 0, 800, 600)
     with (
         patch.object(desktop, "windows", return_value=[w]),
         patch.object(desktop, "bounds", return_value=rect),
-        patch.object(desktop, "buttons", return_value=[(b, None)]),
+        patch.object(desktop, "buttons", return_value=[(b, None)]) as lookup,
+        patch.object(desktop, "capture") as capture,
         patch.object(desktop, "worker", side_effect=lambda fn: fn()),
         patch.object(desktop, "invoke") as invoke,
     ):
@@ -40,13 +42,77 @@ def test(app, p):
         assert not p.marker.isVisible() and p.session.last is None
         p.submit("保存在哪里")
         p.ask_confirm()
-        p.mic_cancel = __import__("threading").Event()
+        p.mic_cancel = threading.Event()
         p.receive(("audio", p.mic_cancel, "start", ""))
         p.halt()
         p.receive(("audio", p.mic_cancel, "text", "保存在哪"))
         assert not p.session.last
         p.submit("保存在哪")
         p.ask_confirm()
+        left = Button("查看", (7,), (120, 100, 220, 150))
+        right = Button("查看", (8,), (400, 100, 500, 150))
+        lookup.return_value = [(right, None), (left, None)]
+        if phrases:
+            for index, phrase in enumerate(phrases):
+                p.receive(("audio", p.mic_cancel, "start", ""))
+                assert p.session.pending is None
+                p.receive(("audio", p.mic_cancel, "text", phrase))
+                app.processEvents()
+                if index == 7:
+                    assert p.session.last is None and p.session.pending is None
+                    break
+                hint = p.session.last
+                assert hint is not None and hint.choices == (left, right)
+                if index in (1, 4):
+                    expected = right if index == 1 else left
+                    assert hint.button in (None, expected)
+                    print(
+                        "Direction",
+                        phrase,
+                        "selected" if hint.button else "asked for number",
+                    )
+                if index in (2, 3, 5, 6):
+                    assert hint.button == (right if index in (2, 3) else left)
+                assert (p.session.pending is not None) == (index in (3, 6))
+            assert invoke.call_count == 1
+            print("Voice correction and stop PASS")
+        p.submit("查看在哪")
+        app.processEvents()
+        assert p.choice_bar.isVisible() and not p.act.isVisible()
+        assert [badge.point for badge in p.badges] == [(170, 125), (450, 125)]
+        p.submit("帮我点")
+        assert p.session.pending is None
+        p.numbers[1].click()
+        p.submit("帮我点")
+        assert p.session.pending == right
+        p.receive(("audio", p.mic_cancel, "start", ""))
+        assert not p.session.pending and not p.act.isVisible()
+        p.receive(("audio", p.mic_cancel, "text", "不对，换左边的"))
+        assert p.session.last.button == left and not p.session.pending
+        p.submit("帮我点")
+        p.act.click()
+        assert invoke.call_count == 2 and invoke.call_args.args[1] == left
+        still_valid = invoke.call_args.args[2]
+        assert still_valid()
+        p.halt()
+        assert not still_valid()
+        assert not p.choice_bar.isVisible() and not any(
+            badge.isVisible() for badge in p.badges
+        )
+        p.submit("查看在哪")
+        p.submit("2")
+        p.submit("帮我点")
+        p.submit("换左侧那个")
+        assert p.session.pending is None and p.session.last.button == left
+        p.submit("帮我点")
+        p.pick.setCurrentIndex(0)
+        assert p.session.last is None and not p.choice_bar.isVisible()
+        p.pick.setCurrentIndex(1)
+        p.submit("查看在哪")
+        lookup.return_value = [(right, None)]
+        p.submit("右边那个")
+        assert p.session.last is None and not p.act.isVisible()
+        capture.assert_not_called()
         p.pick.setCurrentIndex(0)
         assert not p.session.pending and not p.act.isVisible()
         print(

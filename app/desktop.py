@@ -6,7 +6,7 @@ import threading
 from ctypes import wintypes as wt
 
 import uiautomation as auto
-from core import Button, Window
+from core import Button, Window, valid_target
 
 u = ct.windll.user32
 u.GetWindowLongW.restype = ct.c_long
@@ -61,7 +61,9 @@ def buttons(w):
     items = root.Element.FindAll(4, condition)
     if not items:
         return
-    for i in range(min(180, items.Length)):
+    if items.Length > 180:
+        raise ValueError("窗口按钮太多，无法排除重名。")
+    for i in range(items.Length):
         try:
             el = auto.Control.CreateControlFromElement(items.GetElement(i))
             if (
@@ -91,16 +93,16 @@ def midpoint(b):
     return ((l + r) // 2, (t + d) // 2)
 
 
-def invoke(w, button, valid):
+def invoke(w, button, valid, choices=()):
     # Reacquire the control from the same root. Never substitute a coordinate click.
-    matches = [(b, el) for b, el in buttons(w) if b.name == button.name]
-    if len(matches) != 1 or matches[0][0] != button:
+    current = list(buttons(w))
+    if not valid_target(button, choices, [b for b, _ in current]):
         raise ValueError("目标已改变，请重新定位。")
     x, y = midpoint(button)
     hit = u.WindowFromPoint(wt.POINT(x, y))
     if not hit or u.GetAncestor(hit, 2) != w.handle:
         raise ValueError("按钮被遮挡，请先移开遮挡。")
-    pattern = matches[0][1].GetInvokePattern()
+    pattern = next(el for b, el in current if b == button).GetInvokePattern()
     if not pattern or identity(w.handle) != w or not valid():
         raise ValueError("操作已取消或该按钮不支持调用。")
     if not pattern.Invoke(waitTime=0):

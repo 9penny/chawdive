@@ -9,7 +9,7 @@ from pathlib import Path
 
 import desktop
 import voice
-from core import Session, direct, intent, visual
+from core import MAX_CHOICES, Session, choose, direct, intent, visual
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -40,10 +40,23 @@ class Mark(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setFixedSize(58, 58)
         self.point = None
+        self.number = None
+        self.selected = False
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if self.number is not None:
+            p.setBrush(QColor("#77edca" if self.selected else "#192332"))
+            p.setPen(QPen(QColor("#132433" if self.selected else "#77edca"), 2))
+            p.drawEllipse(QPointF(29, 29), 15, 15)
+            font = p.font()
+            font.setBold(True)
+            font.setPixelSize(16)
+            p.setFont(font)
+            p.setPen(QColor("#132433" if self.selected else "#ffffff"))
+            p.drawText(self.rect(), Qt.AlignCenter, str(self.number))
+            return
         for radius, width, color in [
             (20, 7, "#95314752"),
             (20, 4, "#63fbd2"),
@@ -93,6 +106,8 @@ class Panel(QWidget):
             min(620, QApplication.primaryScreen().availableGeometry().width() - 16)
         )
         self.marker = Mark()
+        self.badges = []
+        self.numbers = []
         self.session = Session()
         self.audio_version = None
         self.mic_cancel = None
@@ -162,6 +177,22 @@ class Panel(QWidget):
         self.act.hide()
         self.act.clicked.connect(self.action)
         row.addWidget(self.act)
+        self.choice_bar = QWidget()
+        buttons = QHBoxLayout(self.choice_bar)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(6)
+        buttons.addWidget(QLabel("选择编号"))
+        for i in range(1, MAX_CHOICES + 1):
+            key = QPushButton(str(i))
+            key.setFixedSize(35, 32)
+            key.setCheckable(True)
+            key.setAccessibleName(f"选择 {i} 号按钮")
+            key.clicked.connect(lambda checked=False, n=i: self.submit(f"第{n}个"))
+            buttons.addWidget(key)
+            self.numbers.append(key)
+        buttons.addStretch()
+        self.choice_bar.hide()
+        box.addWidget(self.choice_bar)
         self.refresh()
         self.note(
             "先选窗口。需要看图时会向已配置的模型发送该窗口截图。"
@@ -204,11 +235,32 @@ class Panel(QWidget):
         if old and not idx:
             self.reset()
 
+    def hide_targets(self):
+        self.act.hide()
+        self.marker.hide()
+        self.choice_bar.hide()
+        for badge in self.badges:
+            badge.hide()
+
+    def show_group(self, hint):
+        while len(self.badges) < len(hint.choices):
+            self.badges.append(Mark())
+        for i, key in enumerate(self.numbers):
+            key.setVisible(i < len(hint.choices))
+            if i < len(hint.choices):
+                candidate = hint.choices[i]
+                badge = self.badges[i]
+                badge.number = i + 1
+                badge.selected = candidate == hint.button
+                key.setChecked(badge.selected)
+                badge.at(desktop.midpoint(candidate))
+                badge.update()
+        self.choice_bar.show()
+
     def reset(self):
         self.session.stop()
         self.request = None
-        self.marker.hide()
-        self.act.hide()
+        self.hide_targets()
         self.note(
             "已切换窗口。输入问题或打开麦克风。"
             if self.pick.currentData()
@@ -217,6 +269,8 @@ class Panel(QWidget):
 
     def interrupt(self, *args):
         # A correction invalidates pending work. Keep a completed hint for "it".
+        if self.session.pending:
+            self.note("已取消待确认的点击。请告诉我新的目标。")
         self.session.version += 1
         self.session.pending = None
         self.request = None
@@ -290,26 +344,40 @@ class Panel(QWidget):
             self.submit(task)
 
     def submit(self, task):
-        kind = intent(task)
+        w = self.pick.currentData()
+        previous = self.session.context(w)
+        kind = intent(task, choosing=bool(previous and previous.choices))
         if kind == "stop":
             self.halt()
             return
-        w = self.pick.currentData()
         if not w:
             self.note("请先选择一个窗口。")
             return
         if kind == "follow":
             self.ask_confirm()
             return
-        self.marker.hide()
-        self.act.hide()
+        self.hide_targets()
         v = self.session.begin(w)
+        if kind == "choose" and (not previous or not previous.choices):
+            self.request = None
+            self.note("请先问一个按钮在哪，再从编号里选择。")
+            return
         self.request = (v, w)
         self.note("查找中 · " + task[:70])
 
         def prepare():
             try:
                 rect = desktop.bounds(w)
+                if kind == "choose":
+                    try:
+                        hint = choose(
+                            previous, task, [b for b, _ in desktop.buttons(w)]
+                        )
+                    except ValueError as exc:
+                        self.events.emit(("error", v, str(exc)))
+                        return
+                    self.events.emit(("hint", v, w, rect, hint))
+                    return
                 try:
                     hint = direct(task, [b for b, _ in desktop.buttons(w)])
                 except Exception:  # noqa: BLE001 - isolate native driver failures from the GUI
@@ -340,18 +408,23 @@ class Panel(QWidget):
         if self.session.pending:
             self.act.setText("确认点击")
             self.act.show()
-            self.marker.at(desktop.midpoint(self.session.pending))
+            if not self.session.last.choices:
+                self.marker.at(desktop.midpoint(self.session.pending))
         else:
             self.act.hide()
+            if not self.session.last:
+                self.hide_targets()
 
     def action(self):
         if not self.session.pending:
             self.ask_confirm()
             return
         w = self.pick.currentData()
+        choices = self.session.last.choices
+        label = self.session.last.label()
+        expires = self.session.expires
         b = self.session.take(w)
-        self.act.hide()
-        self.marker.hide()
+        self.hide_targets()
         if not b:
             self.note("已失效，请重新定位。")
             return
@@ -360,8 +433,13 @@ class Panel(QWidget):
 
         def execute():
             try:
-                desktop.invoke(w, b, lambda: v == self.session.version)
-                msg = "已请求应用点击「" + b.name + "」，请核对结果。"
+                desktop.invoke(
+                    w,
+                    b,
+                    lambda: v == self.session.version and time.monotonic() < expires,
+                    choices,
+                )
+                msg = f"已请求应用点击{label}，请核对结果。"
             except ValueError as e:
                 msg = str(e)
             except Exception:  # noqa: BLE001 - isolate native driver failures from the GUI
@@ -425,8 +503,11 @@ class Panel(QWidget):
         if not self.session.accept(v, w, hint):
             return
         self.rect_at_hint = rect
+        if hint.choices:
+            self.show_group(hint)
         if hint.button:
-            self.marker.at(desktop.midpoint(hint.button))
+            if not hint.choices:
+                self.marker.at(desktop.midpoint(hint.button))
             self.act.setText("帮我点")
             self.act.show()
         elif hint.point:
@@ -438,6 +519,8 @@ class Panel(QWidget):
         if self.mic_cancel:
             self.mic_cancel.set()
         self.marker.close()
+        for badge in self.badges:
+            badge.close()
         if self.practice and self.practice.poll() is None:
             for w in desktop.windows():
                 if w.pid == self.practice_pid:
@@ -471,6 +554,21 @@ def practice():
         b.clicked.connect(got)
         row.addWidget(b)
     box.addLayout(row)
+    box.addWidget(QLabel("同名按钮　「查看在哪？」 → 「右边那个」 → 「换左边的」"))
+    pair = QHBoxLayout()
+    for side, title in (("左侧", "文稿 A"), ("右侧", "文稿 B")):
+        pair.addWidget(QLabel(title))
+        choice = QPushButton("查看")
+        choice.setAccessibleName("查看")
+
+        def selected(_checked=False, which=side):
+            status.setText(f"收到点击 · {which}查看")
+            if "--integration" in sys.argv:
+                dialog.setWindowTitle(f"练习回调 · {which}查看")
+
+        choice.clicked.connect(selected)
+        pair.addWidget(choice)
+    box.addLayout(pair)
     box.addWidget(status)
     if "--integration" in sys.argv:
         dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -506,6 +604,11 @@ def run():
         owner_check.start(400)
         return app.exec()
     p = Panel()
+    if "--choice-voice-check" in sys.argv:
+        from speechcheck import choice_phrases
+        from uitest import test
+
+        return test(app, p, choice_phrases())
     if "--ui-check" in sys.argv:
         from uitest import test
 
